@@ -11,7 +11,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import model_service, odds, props, props_service
+from . import model_service, odds, props, props_service, slate
+from . import edges as edges_mod
+from . import weather as weather_mod
 from .db import get_db, init_db
 from .models import Bet
 from .schemas import BetCreate, BetOut, BetUpdate
@@ -174,6 +176,104 @@ def backtest():
         raise HTTPException(503, "NFL data not found. Run `python scripts/fetch_data.py` first.")
 
 
+# ------------------------------------------------------------------ slate and games
+
+
+@app.get("/slate")
+def get_slate(season: int | None = None, week: int | None = Query(None, ge=1, le=30)):
+    """Every game in a week with the market's lines and the model's view. Defaults to the current week."""
+    try:
+        return slate.slate(season, week)
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e))
+
+
+def _forecast_wx(raw: dict, use_weather: bool) -> tuple[dict | None, float]:
+    """The totals model's weather input for an upcoming game, and how far to trust it."""
+    if not use_weather or raw["home_score"] not in ("", "NA"):
+        return None, 1.0
+    fc = weather_mod.forecast_for_game(props_service._schedule_row(raw))
+    if fc and fc.get("available") and not fc.get("indoors"):
+        wx = {"roof": fc.get("roof"), "temp": fc.get("temp"), "wind": fc.get("wind"), "precip": fc.get("precip")}
+        return wx, props.forecast_reliability(props_service._lead_days(raw))
+    return None, 1.0
+
+
+def _american(v: int | None, name: str) -> int | None:
+    if v is not None and abs(v) < 100:
+        raise HTTPException(422, f"{name} must be -100 or lower, or +100 or higher.")
+    return v
+
+
+@app.get("/games/{game_id}/compare")
+def compare_game(
+    game_id: str,
+    weather: bool = Query(True),
+    home_spread: float | None = None,
+    home_spread_odds: int | None = None,
+    away_spread_odds: int | None = None,
+    home_moneyline: int | None = None,
+    away_moneyline: int | None = None,
+    total: float | None = Query(None, gt=0),
+    over_odds: int | None = None,
+    under_odds: int | None = None,
+):
+    """The game's disagreements recomputed against numbers typed in from a sportsbook.
+
+    Anything left out falls back to the line in the schedule file, so a person can enter just the
+    spread or just the moneyline.
+    """
+    try:
+        raw = slate.find_game(game_id)
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e))
+    if raw is None:
+        raise HTTPException(404, f"No game '{game_id}'.")
+    book = {
+        "home_spread": home_spread,
+        "home_spread_odds": _american(home_spread_odds, "Spread odds"),
+        "away_spread_odds": _american(away_spread_odds, "Spread odds"),
+        "home_moneyline": _american(home_moneyline, "Moneyline"),
+        "away_moneyline": _american(away_moneyline, "Moneyline"),
+        "total": total,
+        "over_odds": _american(over_odds, "Over odds"),
+        "under_odds": _american(under_odds, "Under odds"),
+    }
+    wx, reliability = _forecast_wx(raw, weather)
+    game = slate.game_summary(raw, wx, reliability, book)
+    return {"market": game["market"], "edges": game["edges"]}
+
+
+@app.get("/edges")
+def get_edges(season: int | None = None, week: int | None = None):
+    """The week's biggest disagreements between the model and the sportsbook, across every game."""
+    try:
+        sl = slate.slate(season, week)
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e))
+    return {"season": sl["season"], "week": sl["week"], "weeks": sl["weeks"], "edges": edges_mod.week_edges(sl["games"])}
+
+
+@app.get("/games/{game_id}")
+def get_game(game_id: str, weather: bool = Query(True)):
+    """One game: its lines, and for an upcoming game the props board for both teams."""
+    try:
+        raw = slate.find_game(game_id)
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e))
+    if raw is None:
+        raise HTTPException(404, f"No game '{game_id}'.")
+    wx, reliability = _forecast_wx(raw, weather)
+    game = slate.game_summary(raw, wx, reliability)
+    board = None
+    if not game["played"]:
+        try:
+            board = props_service.game_board(raw, use_weather=weather)
+        except FileNotFoundError as e:
+            raise HTTPException(503, str(e))
+    return {**game, "board": board}
+
+
 # ------------------------------------------------------------------ player props
 
 
@@ -184,9 +284,12 @@ def props_backtest():
     except FileNotFoundError as e:
         raise HTTPException(503, str(e))
     return {
+        "rain_loaded": props_service.rain_loaded(),
+        "snaps_loaded": props_service.snaps_loaded(),
+        "injuries_loaded": props_service.injuries_loaded(),
         "markets": {
             name: {"label": props.MARKETS[name].label, **summary} for name, summary in results.items()
-        }
+        },
     }
 
 
@@ -204,11 +307,12 @@ def props_project(
     market: str = Query("receiving_yards"),
     opponent: str | None = Query(None, min_length=2, max_length=3),
     line: float | None = Query(None, ge=0),
+    weather: bool = Query(True, description="Set false to project as if conditions were normal"),
 ):
     if market not in props.MARKETS:
         raise HTTPException(422, f"market must be one of {sorted(props.MARKETS)}")
     try:
-        result = props_service.project(player, market, opponent, line)
+        result = props_service.project(player, market, opponent, line, use_weather=weather)
     except FileNotFoundError as e:
         raise HTTPException(503, str(e))
     if result is None:

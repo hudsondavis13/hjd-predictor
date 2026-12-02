@@ -5,16 +5,28 @@
   "last_season": 2026,
   "errors": {
    "model": {
-    "mae": 63.84059319577202,
-    "rmse": 80.98284556470864
+    "mae": 63.489545099989776,
+    "rmse": 80.54178036989913
+   },
+   "model_no_weather": {
+    "mae": 63.69125327289158,
+    "rmse": 80.73112251765482
    },
    "model_player_only": {
-    "mae": 64.0238516377432,
-    "rmse": 81.25822525717038
+    "mae": 64.00854222095761,
+    "rmse": 81.24595641250998
    },
    "model_with_opponent": {
-    "mae": 64.84398554090758,
-    "rmse": 82.19841442583693
+    "mae": 64.84621690064832,
+    "rmse": 82.21157105056234
+   },
+   "model_no_snap": {
+    "mae": 63.62525737400719,
+    "rmse": 80.79149680508574
+   },
+   "model_no_injury": {
+    "mae": 63.50997375822965,
+    "rmse": 80.55243955645139
    },
    "last5": {
     "mae": 67.20157109190887,
@@ -25,265 +37,689 @@
     "rmse": 86.34430635071887
    },
    "position_mean": {
-    "mae": 71.77553639798315,
-    "rmse": 91.05699806298225
+    "mae": 71.53843056412194,
+    "rmse": 90.81010015416356
    }
   },
-  "bias": 1.0042018510408834,
+  "bias": 0.6937285681420507,
   "over_rate": 0.48299854112894175,
-  "brier": 0.2405693995909307,
-  "brier_player_only": 0.24134909724348141,
-  "log_loss_player_only": 0.6760314379504425,
+  "brier": 0.23911502577077348,
+  "weather_impact": {
+   "wind_bands": [
+    {
+     "label": "Calm, under 10 mph",
+     "n": 3843,
+     "bias_without": 1.2285261561459686,
+     "bias_with": 1.2392050863618054,
+     "mae_without": 63.514614603062554,
+     "mae_with": 63.48845917512563
+    },
+    {
+     "label": "Breezy, 10 to 15",
+     "n": 1356,
+     "bias_without": -3.388344267730127,
+     "bias_with": -1.5292261665179538,
+     "mae_without": 63.39588349037509,
+     "mae_with": 63.28795674380425
+    },
+    {
+     "label": "Windy, 15 to 20",
+     "n": 541,
+     "bias_without": -17.268699330320704,
+     "bias_with": -10.277789253872589,
+     "mae_without": 63.02999387336185,
+     "mae_with": 61.570602353322286
+    },
+    {
+     "label": "Very windy, 20+",
+     "n": 182,
+     "bias_without": -19.986747862231383,
+     "bias_with": -5.26563225662224,
+     "mae_without": 69.28193675294787,
+     "mae_with": 65.29986116994854
+    }
+   ],
+   "rain_bands": [],
+   "adverse_n": 1010,
+   "adverse_share": 0.11334305914038828,
+   "adverse_mae_with": 63.8881868627103,
+   "adverse_mae_without": 65.5156408145525,
+   "adverse_bias_without": -15.191577094335223
+  },
+  "snap_impact": {
+   "n": 6315,
+   "share": 0.7086746717540119,
+   "bands": [
+    {
+     "label": "Role shrinking, snap share down 10+ points",
+     "n": 545,
+     "bias_without": -20.41739672861179,
+     "bias_with": -9.727471934389715,
+     "mae_without": 81.84517651076933,
+     "mae_with": 81.22023818102092
+    },
+    {
+     "label": "Steady",
+     "n": 5159,
+     "bias_without": 0.5200382307794207,
+     "bias_with": -0.09206002646672466,
+     "mae_without": 60.42811387750727,
+     "mae_with": 60.4333121826397
+    },
+    {
+     "label": "Role growing, snap share up 10+ points",
+     "n": 611,
+     "bias_without": 14.11479098541979,
+     "bias_with": 6.2527289892576725,
+     "mae_without": 70.68227714772877,
+     "mae_with": 69.21757454736982
+    }
+   ]
+  },
+  "injury_impact": {
+   "n": 3010,
+   "share": 0.3377847604084839,
+   "bands": [
+    {
+     "label": "No relevant injuries",
+     "n": 5901,
+     "bias_without": 1.512561661882791,
+     "bias_with": 1.521179288410219,
+     "mae_without": 63.39880909141731,
+     "mae_with": 63.401185122200935
+    },
+    {
+     "label": "A part-timer is out at his position",
+     "n": 8,
+     "bias_without": -5.651843716541357,
+     "bias_with": -12.401016355657504,
+     "mae_without": 47.72651005395109,
+     "mae_with": 47.79464426923857
+    },
+    {
+     "label": "A starter is out at his position",
+     "n": 267,
+     "bias_without": 15.612933641805952,
+     "bias_with": 1.4664495743508144,
+     "mae_without": 75.6287823893971,
+     "mae_with": 74.83563750953257
+    },
+    {
+     "label": "A receiver, tight end or back is out",
+     "n": 2716,
+     "bias_without": -1.9734126416854951,
+     "bias_with": -1.2311009868821796,
+     "mae_without": 62.73766720073363,
+     "mae_with": 62.72727996589281
+    },
+    {
+     "label": "He is listed questionable",
+     "n": 203,
+     "bias_without": -1.8347109673235051,
+     "bias_with": -2.4668304363366333,
+     "mae_without": 69.30912517483843,
+     "mae_with": 69.28039603903167
+    }
+   ]
+  },
+  "brier_no_injury": 0.23917045711551743,
+  "brier_no_snap": 0.23976684293103487,
+  "brier_no_weather": 0.2394753603612672,
+  "log_loss_no_weather": 0.6720814734839393,
+  "brier_player_only": 0.24083375399865248,
+  "log_loss_player_only": 0.6749705705849279,
   "brier_constant": 0.24971095039625574,
-  "brier_skill": 0.03660852994559782,
-  "log_loss": 0.67449652862083,
+  "brier_skill": 0.042432759190848546,
+  "log_loss": 0.6714004739137042,
   "log_loss_constant": 0.6925689699013402,
   "calibration": [
    {
+    "bin": "0%-10%",
+    "n": 2,
+    "mean_predicted": 0.09350968084839212,
+    "observed_rate": 0.0
+   },
+   {
     "bin": "10%-20%",
-    "n": 76,
-    "mean_predicted": 0.17074144931188787,
-    "observed_rate": 0.23684210526315788
+    "n": 87,
+    "mean_predicted": 0.1673209289979558,
+    "observed_rate": 0.21839080459770116
    },
    {
     "bin": "20%-30%",
-    "n": 644,
-    "mean_predicted": 0.2673102358828687,
-    "observed_rate": 0.3090062111801242
+    "n": 670,
+    "mean_predicted": 0.26499037774115247,
+    "observed_rate": 0.27611940298507465
    },
    {
     "bin": "30%-40%",
-    "n": 2760,
-    "mean_predicted": 0.3565120930669006,
-    "observed_rate": 0.391304347826087
+    "n": 2681,
+    "mean_predicted": 0.3562839818567599,
+    "observed_rate": 0.39537486012681833
    },
    {
     "bin": "40%-50%",
-    "n": 3418,
-    "mean_predicted": 0.44644332551529486,
-    "observed_rate": 0.5043885313048566
+    "n": 3404,
+    "mean_predicted": 0.4468165166007391,
+    "observed_rate": 0.5058754406580493
    },
    {
     "bin": "50%-60%",
-    "n": 1503,
-    "mean_predicted": 0.5399337211234043,
-    "observed_rate": 0.6214238190286094
+    "n": 1506,
+    "mean_predicted": 0.5394428433662607,
+    "observed_rate": 0.6168658698539177
    },
    {
     "bin": "60%-70%",
-    "n": 369,
-    "mean_predicted": 0.6366953677320566,
-    "observed_rate": 0.6720867208672087
+    "n": 394,
+    "mean_predicted": 0.639470842478973,
+    "observed_rate": 0.6903553299492385
    },
    {
     "bin": "70%-80%",
-    "n": 78,
-    "mean_predicted": 0.7416806910471505,
-    "observed_rate": 0.6923076923076923
+    "n": 97,
+    "mean_predicted": 0.7376219141827817,
+    "observed_rate": 0.6391752577319587
    },
    {
     "bin": "80%-90%",
     "n": 35,
-    "mean_predicted": 0.843022905714409,
-    "observed_rate": 0.7142857142857143
+    "mean_predicted": 0.8394799720556675,
+    "observed_rate": 0.7714285714285715
    },
    {
     "bin": "90%-100%",
-    "n": 28,
-    "mean_predicted": 0.9566948539153726,
-    "observed_rate": 0.7857142857142857
+    "n": 35,
+    "mean_predicted": 0.9558751888756785,
+    "observed_rate": 0.8
    }
   ]
  },
  "rushing_yards": {
-  "n": 12405,
+  "n": 13545,
   "first_season": 2008,
   "last_season": 2026,
   "errors": {
    "model": {
-    "mae": 27.861907678133218,
-    "rmse": 35.82720307508392
+    "mae": 26.967431848521414,
+    "rmse": 34.825311972337595
+   },
+   "model_no_weather": {
+    "mae": 26.967431848521414,
+    "rmse": 34.825311972337595
    },
    "model_player_only": {
-    "mae": 27.89704028689325,
-    "rmse": 35.93276293115931
+    "mae": 27.196181552762166,
+    "rmse": 35.17129044765252
    },
    "model_with_opponent": {
-    "mae": 27.670768542999763,
-    "rmse": 36.11802141234428
+    "mae": 27.17857127154218,
+    "rmse": 35.570229276332405
+   },
+   "model_no_snap": {
+    "mae": 27.120380982155616,
+    "rmse": 35.019203006581
+   },
+   "model_no_injury": {
+    "mae": 27.01786196880494,
+    "rmse": 34.85143970477142
    },
    "last5": {
-    "mae": 29.54361144699718,
-    "rmse": 37.48882671646562
+    "mae": 28.89328903654485,
+    "rmse": 36.73108251420301
    },
    "season_avg": {
-    "mae": 29.213334561560075,
-    "rmse": 37.7437315385187
+    "mae": 28.584493050835796,
+    "rmse": 36.989147687105664
    },
    "position_mean": {
-    "mae": 30.93056288082951,
-    "rmse": 41.139691115101556
+    "mae": 30.54771872683512,
+    "rmse": 40.74105944433809
    }
   },
-  "bias": 0.13631241492432652,
-  "over_rate": 0.4536880290205562,
-  "brier": 0.23685258509604226,
-  "brier_player_only": 0.23793648064588235,
-  "log_loss_player_only": 0.6689155916378114,
-  "brier_constant": 0.24785520134399913,
-  "brier_skill": 0.044391306651201945,
-  "log_loss": 0.6666509146850271,
-  "log_loss_constant": 0.6888514285539575,
+  "bias": -0.025390544387415368,
+  "over_rate": 0.45057216685123663,
+  "brier": 0.23422728683972313,
+  "weather_impact": {
+   "wind_bands": [
+    {
+     "label": "Calm, under 10 mph",
+     "n": 5899,
+     "bias_without": -0.09102430358935419,
+     "bias_with": -0.09102430358935419,
+     "mae_without": 26.997060218077674,
+     "mae_with": 26.997060218077674
+    },
+    {
+     "label": "Breezy, 10 to 15",
+     "n": 2041,
+     "bias_without": -0.503506378361982,
+     "bias_with": -0.503506378361982,
+     "mae_without": 27.251081928420245,
+     "mae_with": 27.251081928420245
+    },
+    {
+     "label": "Windy, 15 to 20",
+     "n": 833,
+     "bias_without": 0.7802887783253809,
+     "bias_with": 0.7802887783253809,
+     "mae_without": 27.2228247599799,
+     "mae_with": 27.2228247599799
+    },
+    {
+     "label": "Very windy, 20+",
+     "n": 265,
+     "bias_without": 3.5699886075866187,
+     "bias_with": 3.5699886075866187,
+     "mae_without": 29.13953184678086,
+     "mae_with": 29.13953184678086
+    }
+   ],
+   "rain_bands": [],
+   "adverse_n": 1561,
+   "adverse_share": 0.11524547803617571,
+   "adverse_mae_with": 27.636516456409296,
+   "adverse_mae_without": 27.636516456409296,
+   "adverse_bias_without": 2.3353980452530836
+  },
+  "snap_impact": {
+   "n": 9901,
+   "share": 0.7309708379475821,
+   "bands": [
+    {
+     "label": "Role shrinking, snap share down 10+ points",
+     "n": 1279,
+     "bias_without": -10.099724687530369,
+     "bias_with": -4.369524339209565,
+     "mae_without": 26.550316556976977,
+     "mae_with": 24.650613495959366
+    },
+    {
+     "label": "Steady",
+     "n": 6550,
+     "bias_without": 0.47579254323362447,
+     "bias_with": 0.473115192290215,
+     "mae_without": 25.946247470680436,
+     "mae_with": 25.93181936426783
+    },
+    {
+     "label": "Role growing, snap share up 10+ points",
+     "n": 2072,
+     "bias_without": 6.091619236081826,
+     "bias_with": 0.8188023237338123,
+     "mae_without": 27.888678093899916,
+     "mae_with": 28.107303918247947
+    }
+   ]
+  },
+  "injury_impact": {
+   "n": 4646,
+   "share": 0.3430047988187523,
+   "bands": [
+    {
+     "label": "No relevant injuries",
+     "n": 8899,
+     "bias_without": -0.2131518894425714,
+     "bias_with": -0.2113310220931335,
+     "mae_without": 27.322539490529778,
+     "mae_with": 27.323103336352244
+    },
+    {
+     "label": "A part-timer is out at his position",
+     "n": 785,
+     "bias_without": 0.10338723400039646,
+     "bias_with": -0.9113882226774145,
+     "mae_without": 28.22819461731965,
+     "mae_with": 28.302708322173576
+    },
+    {
+     "label": "A starter is out at his position",
+     "n": 283,
+     "bias_without": 10.662324224918766,
+     "bias_with": 7.989767290773706,
+     "mae_without": 28.296977001993586,
+     "mae_with": 28.12067586046957
+    },
+    {
+     "label": "His quarterback is out",
+     "n": 545,
+     "bias_without": 0.6904291145904073,
+     "bias_with": 0.7348255068110894,
+     "mae_without": 29.051549272825085,
+     "mae_with": 29.075462566913234
+    },
+    {
+     "label": "A receiver, tight end or back is out",
+     "n": 3190,
+     "bias_without": -0.05845828275090102,
+     "bias_with": 0.7202026718752081,
+     "mae_without": 25.69552527849153,
+     "mae_with": 25.592621328819057
+    },
+    {
+     "label": "He is listed questionable",
+     "n": 699,
+     "bias_without": -6.458852546534459,
+     "bias_with": -3.1297116861669916,
+     "mae_without": 27.221764826756534,
+     "mae_with": 26.357014331524386
+    }
+   ]
+  },
+  "brier_no_injury": 0.23442724054565037,
+  "brier_no_snap": 0.23609476671852,
+  "brier_no_weather": 0.23422728683972313,
+  "log_loss_no_weather": 0.6609484948295747,
+  "brier_player_only": 0.2374999674702066,
+  "log_loss_player_only": 0.6679914831032707,
+  "brier_constant": 0.24755688931021805,
+  "brier_skill": 0.05384460318448803,
+  "log_loss": 0.6609484948295747,
+  "log_loss_constant": 0.6882529695209134,
   "calibration": [
    {
+    "bin": "0%-10%",
+    "n": 6,
+    "mean_predicted": 0.0859830446965566,
+    "observed_rate": 0.0
+   },
+   {
     "bin": "10%-20%",
-    "n": 114,
-    "mean_predicted": 0.17770783275349275,
-    "observed_rate": 0.21929824561403508
+    "n": 209,
+    "mean_predicted": 0.1736260238118773,
+    "observed_rate": 0.22488038277511962
    },
    {
     "bin": "20%-30%",
-    "n": 1392,
-    "mean_predicted": 0.26410944792162994,
-    "observed_rate": 0.2708333333333333
+    "n": 1678,
+    "mean_predicted": 0.26340964652063886,
+    "observed_rate": 0.26817640047675806
    },
    {
     "bin": "30%-40%",
-    "n": 3636,
-    "mean_predicted": 0.35362942461570507,
-    "observed_rate": 0.37596259625962597
+    "n": 4021,
+    "mean_predicted": 0.35246158526732435,
+    "observed_rate": 0.378761502113902
    },
    {
     "bin": "40%-50%",
-    "n": 3683,
-    "mean_predicted": 0.44749047039650947,
-    "observed_rate": 0.4816725495519957
+    "n": 3793,
+    "mean_predicted": 0.447004243829933,
+    "observed_rate": 0.4777221196941735
    },
    {
     "bin": "50%-60%",
-    "n": 1967,
-    "mean_predicted": 0.5440395395147601,
-    "observed_rate": 0.5449923741738688
+    "n": 2068,
+    "mean_predicted": 0.5440014556684254,
+    "observed_rate": 0.5459381044487428
    },
    {
     "bin": "60%-70%",
-    "n": 954,
-    "mean_predicted": 0.6451569690344156,
-    "observed_rate": 0.5870020964360587
+    "n": 1019,
+    "mean_predicted": 0.6441396512538594,
+    "observed_rate": 0.6113837095191365
    },
    {
     "bin": "70%-80%",
-    "n": 394,
-    "mean_predicted": 0.7436707516615896,
-    "observed_rate": 0.6624365482233503
+    "n": 454,
+    "mean_predicted": 0.7441719711445769,
+    "observed_rate": 0.6475770925110133
    },
    {
     "bin": "80%-90%",
-    "n": 202,
-    "mean_predicted": 0.841424653546531,
-    "observed_rate": 0.6732673267326733
+    "n": 222,
+    "mean_predicted": 0.8422102664965293,
+    "observed_rate": 0.7207207207207207
    },
    {
     "bin": "90%-100%",
-    "n": 63,
-    "mean_predicted": 0.9400995060115849,
-    "observed_rate": 0.8888888888888888
+    "n": 75,
+    "mean_predicted": 0.9392604341423112,
+    "observed_rate": 0.8666666666666667
    }
   ]
  },
  "receiving_yards": {
-  "n": 30030,
+  "n": 34030,
   "first_season": 2009,
   "last_season": 2026,
   "errors": {
    "model": {
-    "mae": 26.21286692461146,
-    "rmse": 33.83825991206119
+    "mae": 25.181714685214995,
+    "rmse": 32.63967865006067
+   },
+   "model_no_weather": {
+    "mae": 25.237543993663046,
+    "rmse": 32.66259756843703
    },
    "model_player_only": {
-    "mae": 26.223825322689496,
-    "rmse": 33.86161471561476
+    "mae": 25.311967559438404,
+    "rmse": 32.77946251159023
    },
    "model_with_opponent": {
-    "mae": 26.333047373742147,
-    "rmse": 34.29884566380258
+    "mae": 25.44296055098106,
+    "rmse": 33.2277305173512
+   },
+   "model_no_snap": {
+    "mae": 25.21859707261181,
+    "rmse": 32.690678680560886
+   },
+   "model_no_injury": {
+    "mae": 25.209384895972974,
+    "rmse": 32.67420153624495
    },
    "last5": {
-    "mae": 27.862848817848818,
-    "rmse": 35.584572836077065
+    "mae": 27.028571848369086,
+    "rmse": 34.539910426682916
    },
    "season_avg": {
-    "mae": 27.926769170236216,
-    "rmse": 36.05940861829623
+    "mae": 27.03100421864315,
+    "rmse": 34.987789958709854
    },
    "position_mean": {
-    "mae": 28.6538922275619,
-    "rmse": 38.38027726137304
+    "mae": 27.40292677171754,
+    "rmse": 37.04388513360089
    }
   },
-  "bias": 0.14562087415703676,
-  "over_rate": 0.4591075591075591,
-  "brier": 0.23874920021709073,
-  "brier_player_only": 0.23908873712843579,
-  "log_loss_player_only": 0.6712551778807205,
-  "brier_constant": 0.24832780827785825,
-  "brier_skill": 0.03857243426418777,
-  "log_loss": 0.6705575232283484,
-  "log_loss_constant": 0.689799058804469,
+  "bias": -0.21013817523199743,
+  "over_rate": 0.45224801645606816,
+  "brier": 0.23677033763041466,
+  "weather_impact": {
+   "wind_bands": [
+    {
+     "label": "Calm, under 10 mph",
+     "n": 14702,
+     "bias_without": -0.5864377007838852,
+     "bias_with": -0.5095223466097086,
+     "mae_without": 25.333254981446427,
+     "mae_with": 25.31785211031939
+    },
+    {
+     "label": "Breezy, 10 to 15",
+     "n": 5105,
+     "bias_without": -1.316892403613965,
+     "bias_with": -0.7708615840057558,
+     "mae_without": 24.60002534338911,
+     "mae_with": 24.498689051680003
+    },
+    {
+     "label": "Windy, 15 to 20",
+     "n": 2008,
+     "bias_without": -4.114460049117576,
+     "bias_with": -2.293029230352003,
+     "mae_without": 24.314872370901938,
+     "mae_with": 23.91343496217828
+    },
+    {
+     "label": "Very windy, 20+",
+     "n": 619,
+     "bias_without": -3.054438725027229,
+     "bias_with": 0.6959445572484636,
+     "mae_without": 26.301178520288683,
+     "mae_with": 25.57078668343197
+    }
+   ],
+   "rain_bands": [],
+   "adverse_n": 3727,
+   "adverse_share": 0.10952101087275933,
+   "adverse_mae_with": 24.294681134971924,
+   "adverse_mae_without": 24.778060498651584,
+   "adverse_bias_without": -3.618626634068821
+  },
+  "snap_impact": {
+   "n": 26521,
+   "share": 0.7793417572729944,
+   "bands": [
+    {
+     "label": "Role shrinking, snap share down 10+ points",
+     "n": 3327,
+     "bias_without": -5.4454341259734935,
+     "bias_with": -2.027253735302207,
+     "mae_without": 24.08718545857443,
+     "mae_with": 23.290168763012026
+    },
+    {
+     "label": "Steady",
+     "n": 18031,
+     "bias_without": 0.09517561621156281,
+     "bias_with": 0.03979778006816477,
+     "mae_without": 25.665486311866626,
+     "mae_with": 25.641800979197868
+    },
+    {
+     "label": "Role growing, snap share up 10+ points",
+     "n": 5163,
+     "bias_without": 1.9856256348692045,
+     "bias_with": -0.5181563871486661,
+     "mae_without": 23.65693312791158,
+     "mae_with": 24.010204697222807
+    }
+   ]
+  },
+  "injury_impact": {
+   "n": 12693,
+   "share": 0.37299441669115485,
+   "bands": [
+    {
+     "label": "No relevant injuries",
+     "n": 21337,
+     "bias_without": -0.4028030864789809,
+     "bias_with": -0.41098711040261265,
+     "mae_without": 24.92832200495515,
+     "mae_with": 24.92946930678861
+    },
+    {
+     "label": "A part-timer is out at his position",
+     "n": 1719,
+     "bias_without": -0.12719461958993425,
+     "bias_with": -0.5463872703760518,
+     "mae_without": 25.69061766752645,
+     "mae_with": 25.702711659112786
+    },
+    {
+     "label": "A starter is out at his position",
+     "n": 2598,
+     "bias_without": 2.979107353212049,
+     "bias_with": 1.2679921827592486,
+     "mae_without": 27.15665189826167,
+     "mae_with": 27.308500843483905
+    },
+    {
+     "label": "His quarterback is out",
+     "n": 1727,
+     "bias_without": -2.232448893806236,
+     "bias_with": -0.9668852645266363,
+     "mae_without": 25.08117680844449,
+     "mae_with": 24.823288351094178
+    },
+    {
+     "label": "A receiver, tight end or back is out",
+     "n": 7422,
+     "bias_without": 0.5097320858450722,
+     "bias_with": 0.6009471327314013,
+     "mae_without": 25.040597112434895,
+     "mae_with": 24.999567490018265
+    },
+    {
+     "label": "He is listed questionable",
+     "n": 2120,
+     "bias_without": -4.81595320120633,
+     "bias_with": -1.5842999285463675,
+     "mae_without": 26.909453620823015,
+     "mae_with": 26.30448609774993
+    }
+   ]
+  },
+  "brier_no_injury": 0.23692223486395275,
+  "brier_no_snap": 0.237480574094854,
+  "brier_no_weather": 0.2368940118355533,
+  "log_loss_no_weather": 0.6667026364880514,
+  "brier_player_only": 0.23821270237327702,
+  "log_loss_player_only": 0.6695029623636035,
+  "brier_constant": 0.24771974806762007,
+  "brier_skill": 0.044200797565063454,
+  "log_loss": 0.6664427116320686,
+  "log_loss_constant": 0.6885797185456559,
   "calibration": [
    {
+    "bin": "0%-10%",
+    "n": 4,
+    "mean_predicted": 0.08394438529691647,
+    "observed_rate": 0.0
+   },
+   {
     "bin": "10%-20%",
-    "n": 133,
-    "mean_predicted": 0.18012684723961134,
-    "observed_rate": 0.15037593984962405
+    "n": 282,
+    "mean_predicted": 0.17602770463145936,
+    "observed_rate": 0.17375886524822695
    },
    {
     "bin": "20%-30%",
-    "n": 3024,
-    "mean_predicted": 0.2669364528372267,
-    "observed_rate": 0.2810846560846561
+    "n": 3605,
+    "mean_predicted": 0.2656991245321355,
+    "observed_rate": 0.27018030513176144
    },
    {
     "bin": "30%-40%",
-    "n": 9262,
-    "mean_predicted": 0.35403778230255833,
-    "observed_rate": 0.3822068667674368
+    "n": 10362,
+    "mean_predicted": 0.3539890862666792,
+    "observed_rate": 0.3805249951746767
    },
    {
     "bin": "40%-50%",
-    "n": 9196,
-    "mean_predicted": 0.44652604185730993,
-    "observed_rate": 0.4913005654632449
+    "n": 10213,
+    "mean_predicted": 0.446605152699028,
+    "observed_rate": 0.4760599236267502
    },
    {
     "bin": "50%-60%",
-    "n": 4940,
-    "mean_predicted": 0.543666621839948,
-    "observed_rate": 0.5435222672064778
+    "n": 5561,
+    "mean_predicted": 0.543956905098997,
+    "observed_rate": 0.5448660312893364
    },
    {
     "bin": "60%-70%",
-    "n": 2214,
-    "mean_predicted": 0.6437856806455511,
-    "observed_rate": 0.5966576332429991
+    "n": 2507,
+    "mean_predicted": 0.6430771379355386,
+    "observed_rate": 0.6122856003191065
    },
    {
     "bin": "70%-80%",
-    "n": 865,
-    "mean_predicted": 0.7425632018256039,
-    "observed_rate": 0.6508670520231213
+    "n": 1034,
+    "mean_predicted": 0.7425596615913541,
+    "observed_rate": 0.6334622823984526
    },
    {
     "bin": "80%-90%",
-    "n": 313,
-    "mean_predicted": 0.8383839933496235,
-    "observed_rate": 0.7124600638977636
+    "n": 367,
+    "mean_predicted": 0.840646440857166,
+    "observed_rate": 0.7166212534059946
    },
    {
     "bin": "90%-100%",
-    "n": 83,
-    "mean_predicted": 0.9403553272328776,
-    "observed_rate": 0.8072289156626506
+    "n": 95,
+    "mean_predicted": 0.9394955941458869,
+    "observed_rate": 0.8315789473684211
    }
   ]
  },
@@ -293,16 +729,28 @@
   "last_season": 2026,
   "errors": {
    "model": {
-    "mae": 1.7485802481087005,
-    "rmse": 2.2291087706160013
+    "mae": 1.7431170816657429,
+    "rmse": 2.217296664730793
+   },
+   "model_no_weather": {
+    "mae": 1.7446966670827688,
+    "rmse": 2.2179754975561843
    },
    "model_player_only": {
-    "mae": 1.74942414726911,
-    "rmse": 2.2315059318229347
+    "mae": 1.7506868411830008,
+    "rmse": 2.2308835651274257
    },
    "model_with_opponent": {
-    "mae": 1.7717075013290733,
-    "rmse": 2.2696778707462686
+    "mae": 1.7727598912717282,
+    "rmse": 2.268823036639213
+   },
+   "model_no_snap": {
+    "mae": 1.7481996575809646,
+    "rmse": 2.2247056909403984
+   },
+   "model_no_injury": {
+    "mae": 1.7435740424629336,
+    "rmse": 2.2196647959206204
    },
    "last5": {
     "mae": 1.8588273097285553,
@@ -313,78 +761,208 @@
     "rmse": 2.3694978800016275
    },
    "position_mean": {
-    "mae": 1.9902063283351699,
-    "rmse": 2.6445910373148194
+    "mae": 1.9886875279194283,
+    "rmse": 2.6401146932571864
    }
   },
-  "bias": 0.07091808568567962,
+  "bias": 0.03928617722896086,
   "over_rate": 0.40634085136334425,
-  "brier": 0.23072010854299135,
-  "brier_player_only": 0.2309753213601706,
-  "log_loss_player_only": 0.6539747443706561,
+  "brier": 0.22906716673486682,
+  "weather_impact": {
+   "wind_bands": [
+    {
+     "label": "Calm, under 10 mph",
+     "n": 14118,
+     "bias_without": 0.013071564722078216,
+     "bias_with": 0.0202083583916575,
+     "mae_without": 1.7424212315453615,
+     "mae_with": 1.7418956385138835
+    },
+    {
+     "label": "Breezy, 10 to 15",
+     "n": 4929,
+     "bias_without": -0.0243884696033632,
+     "bias_with": 0.0008056443483178623,
+     "mae_without": 1.6921225881480575,
+     "mae_with": 1.689250346674186
+    },
+    {
+     "label": "Windy, 15 to 20",
+     "n": 1922,
+     "bias_without": -0.19120869388656256,
+     "bias_with": -0.12613495015881437,
+     "mae_without": 1.6664246356153023,
+     "mae_with": 1.6555738156887103
+    },
+    {
+     "label": "Very windy, 20+",
+     "n": 573,
+     "bias_without": -0.10909291254826063,
+     "bias_with": 0.03069508754658472,
+     "mae_without": 1.8115884217795868,
+     "mae_with": 1.7899719043243105
+    }
+   ],
+   "rain_bands": [],
+   "adverse_n": 3554,
+   "adverse_share": 0.1087615142148912,
+   "adverse_mae_with": 1.6767360342395534,
+   "adverse_mae_without": 1.6915880299959716,
+   "adverse_bias_without": -0.1896063909067271
+  },
+  "snap_impact": {
+   "n": 25600,
+   "share": 0.7834256510695596,
+   "bands": [
+    {
+     "label": "Role shrinking, snap share down 10+ points",
+     "n": 3094,
+     "bias_without": -0.37487596616918506,
+     "bias_with": -0.05075133057887134,
+     "mae_without": 1.6832162627879053,
+     "mae_with": 1.6287360776565218
+    },
+    {
+     "label": "Steady",
+     "n": 17690,
+     "bias_without": 0.05609017639628899,
+     "bias_with": 0.05061121758501015,
+     "mae_without": 1.7703057720954916,
+     "mae_with": 1.7672797931988724
+    },
+    {
+     "label": "Role growing, snap share up 10+ points",
+     "n": 4816,
+     "bias_without": 0.28510232713003564,
+     "bias_with": 0.04268608335184518,
+     "mae_without": 1.716583077840982,
+     "mae_with": 1.728212759410607
+    }
+   ]
+  },
+  "injury_impact": {
+   "n": 12309,
+   "share": 0.3766869663677816,
+   "bands": [
+    {
+     "label": "No relevant injuries",
+     "n": 20368,
+     "bias_without": 0.03991102615477383,
+     "bias_with": 0.040281680735064974,
+     "mae_without": 1.7233655854953918,
+     "mae_with": 1.7233478883949997
+    },
+    {
+     "label": "A part-timer is out at his position",
+     "n": 1729,
+     "bias_without": 0.02105640566916309,
+     "bias_with": -0.040659826928751044,
+     "mae_without": 1.785230156492347,
+     "mae_with": 1.788950987366797
+    },
+    {
+     "label": "A starter is out at his position",
+     "n": 2236,
+     "bias_without": 0.2645237223881533,
+     "bias_with": 0.09393111603169799,
+     "mae_without": 1.8378972076597953,
+     "mae_with": 1.8446457063194253
+    },
+    {
+     "label": "His quarterback is out",
+     "n": 1631,
+     "bias_without": -0.04008731398240439,
+     "bias_with": -0.03552041947796188,
+     "mae_without": 1.7887513052229054,
+     "mae_with": 1.7922880050520977
+    },
+    {
+     "label": "A receiver, tight end or back is out",
+     "n": 7373,
+     "bias_without": 0.12403112619993976,
+     "bias_with": 0.07428747391543834,
+     "mae_without": 1.7512118669248458,
+     "mae_with": 1.752437981914783
+    },
+    {
+     "label": "He is listed questionable",
+     "n": 2109,
+     "bias_without": -0.2737905905427243,
+     "bias_with": -0.06568827943589368,
+     "mae_without": 1.8177255801254968,
+     "mae_with": 1.7915246916208118
+    }
+   ]
+  },
+  "brier_no_injury": 0.2292914440410313,
+  "brier_no_snap": 0.23020004336050048,
+  "brier_no_weather": 0.22906593938085618,
+  "log_loss_no_weather": 0.6498396956045853,
+  "brier_player_only": 0.23081580182420589,
+  "log_loss_player_only": 0.6536318503898655,
   "brier_constant": 0.24122796387665685,
-  "brier_skill": 0.043559855850867746,
-  "log_loss": 0.6534087177125729,
+  "brier_skill": 0.05041205400219684,
+  "log_loss": 0.6498255260327409,
   "log_loss_constant": 0.6754990424913684,
   "calibration": [
    {
     "bin": "0%-10%",
-    "n": 8,
-    "mean_predicted": 0.085897910948755,
-    "observed_rate": 0.125
+    "n": 26,
+    "mean_predicted": 0.08276037722203704,
+    "observed_rate": 0.11538461538461539
    },
    {
     "bin": "10%-20%",
-    "n": 1150,
-    "mean_predicted": 0.1739135751369753,
-    "observed_rate": 0.18956521739130436
+    "n": 1239,
+    "mean_predicted": 0.17003940386882238,
+    "observed_rate": 0.17675544794188863
    },
    {
     "bin": "20%-30%",
-    "n": 7766,
-    "mean_predicted": 0.25916326033010656,
-    "observed_rate": 0.29088333762554724
+    "n": 7352,
+    "mean_predicted": 0.2583822731950103,
+    "observed_rate": 0.2849564744287269
    },
    {
     "bin": "30%-40%",
-    "n": 11852,
-    "mean_predicted": 0.3491917330326448,
-    "observed_rate": 0.3866857914276072
+    "n": 11400,
+    "mean_predicted": 0.349480498759776,
+    "observed_rate": 0.3804385964912281
    },
    {
     "bin": "40%-50%",
-    "n": 7579,
-    "mean_predicted": 0.4441329282378757,
-    "observed_rate": 0.4852882966090513
+    "n": 7790,
+    "mean_predicted": 0.4440994712591851,
+    "observed_rate": 0.47946084724005134
    },
    {
     "bin": "50%-60%",
-    "n": 2956,
-    "mean_predicted": 0.5406540341056059,
-    "observed_rate": 0.5615696887686062
+    "n": 3287,
+    "mean_predicted": 0.5406054733528469,
+    "observed_rate": 0.5616063279586249
    },
    {
     "bin": "60%-70%",
-    "n": 926,
-    "mean_predicted": 0.6450607399298571,
-    "observed_rate": 0.6468682505399568
+    "n": 1011,
+    "mean_predicted": 0.6412837144871786,
+    "observed_rate": 0.6498516320474778
    },
    {
     "bin": "70%-80%",
-    "n": 412,
-    "mean_predicted": 0.7379873910780331,
-    "observed_rate": 0.633495145631068
+    "n": 504,
+    "mean_predicted": 0.7442096039803047,
+    "observed_rate": 0.6845238095238095
    },
    {
     "bin": "80%-90%",
-    "n": 25,
-    "mean_predicted": 0.8193667596712453,
-    "observed_rate": 0.64
+    "n": 65,
+    "mean_predicted": 0.8230835822996083,
+    "observed_rate": 0.5846153846153846
    },
    {
     "bin": "90%-100%",
     "n": 3,
-    "mean_predicted": 0.953243886892555,
+    "mean_predicted": 0.9590039853848847,
     "observed_rate": 1.0
    }
   ]

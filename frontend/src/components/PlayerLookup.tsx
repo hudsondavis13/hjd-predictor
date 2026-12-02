@@ -8,7 +8,8 @@ import {
   type Ratings,
 } from "../api";
 import { fmtOdds, fmtPct, fmtSignedDec, fmtSignedPct } from "../lib/format";
-import { fmtStat, gamesOver, MARKET_META, MARKET_ORDER, parseLine } from "../lib/props";
+import type { WeatherBlock } from "../api";
+import { fmtForecast, fmtStat, gamesOver, MARKET_META, MARKET_ORDER, parseLine, weatherDirection } from "../lib/props";
 import { teamName } from "../lib/teams";
 import { useAsync, type AsyncState } from "../lib/useAsync";
 import { useDebounced } from "../lib/useDebounced";
@@ -24,6 +25,100 @@ const EXAMPLES: { name: string; market: PropsMarketKey }[] = [
 function side(epa: number, good: string, bad: string): string {
   if (Math.abs(epa) < 0.02) return "about average";
   return epa > 0 ? good : bad;
+}
+
+function WeatherStep({ w, label }: { w: WeatherBlock; label: string }) {
+  const forecast = fmtForecast(w);
+  if (w.enabled === false) {
+    return (
+      <>
+        Weather adjustment is switched off, so the projection assumes normal conditions.
+        {forecast ? ` The forecast at kickoff is ${forecast}.` : ""}
+      </>
+    );
+  }
+  if (w.status === "indoors") {
+    return <>The game is indoors, so weather doesn’t matter.</>;
+  }
+  if (w.status === "hypothetical") {
+    return <>Weather is only forecast for the scheduled game, so a custom opponent assumes normal conditions.</>;
+  }
+  if (w.status === "unavailable" || !forecast) {
+    return (
+      <>
+        No forecast yet. {w.reason ? `${w.reason} ` : ""}Forecasts cover the next 16 days, and until then the projection
+        assumes normal conditions.
+      </>
+    );
+  }
+  const gust = w.gust != null && w.gust - (w.wind ?? 0) >= 8 ? `, gusts to ${Math.round(w.gust)}` : "";
+  const rain = w.precip_chance != null && w.precip_chance >= 30 ? `, ${Math.round(w.precip_chance)}% chance of precipitation` : "";
+  if (!w.used) {
+    return (
+      <>
+        Forecast at kickoff: {forecast}
+        {gust}
+        {rain}. Weather isn’t used for {label}, because it didn’t improve accuracy in testing.
+      </>
+    );
+  }
+  const direction = weatherDirection(w.factor);
+  return (
+    <>
+      Forecast at kickoff: {forecast}
+      {gust}
+      {rain}. In past games, wind, cold and rain pulled {label} down, and harder wind and rain pulled them down more, so this forecast {direction}
+      {direction === "barely changes" ? " the projection" : ` the projection by ${fmtSignedPct(Math.abs(w.factor - 1)).replace("+", "")}`}.
+    </>
+  );
+}
+
+function RoleStep({ p, label }: { p: PropsProjection; label: string }) {
+  const recent = Math.round((p.snap_recent ?? 0) * 100);
+  const usual = Math.round((p.snap_usual ?? 0) * 100);
+  const text = `He played ${recent}% of his team’s offensive snaps over his last two games, against ${usual}% usually.`;
+  if (!p.snap_used) return <>{text} Snap share isn’t used for {label}, because it didn’t improve accuracy in testing.</>;
+  if (Math.abs(p.snap_factor - 1) < 0.005) return <>{text} That is steady, so it doesn’t change the projection.</>;
+  const up = p.snap_factor > 1;
+  return (
+    <>
+      {text} His role is {up ? "growing" : "shrinking"}, which {up ? "raises" : "lowers"} the projection by{" "}
+      {fmtSignedPct(Math.abs(p.snap_factor - 1)).replace("+", "")}.
+    </>
+  );
+}
+
+function InjuryStep({ p, label, week }: { p: PropsProjection; label: string; week: number | null }) {
+  if (week === null) return <>No upcoming game is scheduled, so there is no injury report to read.</>;
+  if (!p.report_posted) {
+    return (
+      <>
+        No week {week} injury report is loaded yet, so there is no injury adjustment. Reports come out Wednesday to
+        Friday; run the injury download again after that.
+      </>
+    );
+  }
+  if (!p.injury_used) return <>Injury status isn’t used for {label}, because it didn’t improve accuracy in testing.</>;
+  const parts: string[] = [];
+  if (p.own_status) parts.push(`He is listed ${p.own_status.toLowerCase()}, and the projection assumes he plays.`);
+  if (p.teammates_out.length) {
+    const who = p.teammates_out
+      .map((t) => `${t.name} (${t.status?.toLowerCase() ?? "out"}, usually ${Math.round(t.usual_snap_share * 100)}% of snaps)`)
+      .join(", ");
+    parts.push(`Teammates at his position out: ${who}.`);
+  }
+  const names = (list: typeof p.teammates_out) =>
+    list.map((t) => `${t.name}${t.position ? `, ${t.position}` : ""} (${t.status?.toLowerCase() ?? "out"})`).join("; ");
+  if (p.qb_out.length) parts.push(`His quarterback is out: ${names(p.qb_out)}.`);
+  if (p.pass_catchers_out.length) parts.push(`Other pass catchers out: ${names(p.pass_catchers_out)}.`);
+  if (!parts.length) return <>Nobody relevant is out and he has no injury designation, so nothing changes.</>;
+  if (Math.abs(p.injury_factor - 1) < 0.005) return <>{parts.join(" ")} Together that barely changes the projection.</>;
+  return (
+    <>
+      {parts.join(" ")} Together that {p.injury_factor > 1 ? "raises" : "lowers"} the projection by{" "}
+      {fmtSignedPct(Math.abs(p.injury_factor - 1)).replace("+", "")}.
+    </>
+  );
 }
 
 function Result({ p, line }: { p: PropsProjection; line: number | null }) {
@@ -47,7 +142,30 @@ function Result({ p, line }: { p: PropsProjection; line: number | null }) {
               : `Against ${teamName(opp)}`
             : "No opponent set, so no matchup adjustment"}
         </p>
+        {p.next_game && p.data_through.season === p.next_game.season && p.next_game.week - p.data_through.week > 1 && (
+          <p className="note" role="alert">
+            Player stats only run through week {p.data_through.week}, but the next game is week {p.next_game.week}. The
+            projection is missing recent games. Run <code>python scripts/fetch_data.py</code> and restart the API.
+          </p>
+        )}
+        {fmtForecast(p.weather) && (
+          <p className="proj-game">
+            Forecast at kickoff: {fmtForecast(p.weather)}
+            {p.weather.used && Math.abs(p.weather.factor - 1) >= 0.005 ? `, ${fmtSignedPct(p.weather.factor - 1)} on the projection` : ""}
+            {p.weather.enabled === false ? " (weather adjustment is off)" : ""}
+            {p.weather.used && (p.weather.reliability ?? 1) < 1 && p.weather.lead_days != null
+              ? ` (the game is ${p.weather.lead_days} days out, so forecast weather counts for ${Math.round((p.weather.reliability ?? 1) * 100)}% of its usual effect)`
+              : ""}
+          </p>
+        )}
       </div>
+
+      {p.own_status === "Out" && (
+        <p className="note" role="alert">
+          {p.player} is listed <strong>out</strong> for this game. The numbers below assume he plays, so treat them as
+          what he would be projected for.
+        </p>
+      )}
 
       <div className="proj-numbers">
         <div>
@@ -119,7 +237,21 @@ function Result({ p, line }: { p: PropsProjection; line: number | null }) {
                 ({fmtSignedDec(p.opponent_defense_epa_per_play, 3)} allowed)
               </>
             ) : null}
-            . Together that moves the projection {fmtSignedPct(adjust)}, to {fmtStat(p.projection)}.
+            . Together that moves the projection {fmtSignedPct(adjust)}, to {fmtStat(p.projection_with_matchup)}.
+          </li>
+          {p.snap_recent != null && p.snap_usual != null && (
+            <li>
+              <strong>His role.</strong> <RoleStep p={p} label={meta.label.toLowerCase()} /> The projection is{" "}
+              {fmtStat(p.projection_with_role)}.
+            </li>
+          )}
+          <li>
+            <strong>Injuries.</strong> <InjuryStep p={p} label={meta.label.toLowerCase()} week={p.next_game?.week ?? null} />{" "}
+            The projection is {fmtStat(p.projection_without_weather)}.
+          </li>
+          <li>
+            <strong>The weather.</strong> <WeatherStep w={p.weather} label={meta.label.toLowerCase()} /> The projection is{" "}
+            {fmtStat(p.projection)}.
           </li>
           <li>
             <strong>The fair line.</strong> {meta.label} are lopsided, with a few big games and many ordinary ones. The
@@ -127,7 +259,7 @@ function Result({ p, line }: { p: PropsProjection; line: number | null }) {
           </li>
         </ol>
         <p className="price-note">
-          Not in the model: injuries, who else is carrying the load, game script, and weather. Sportsbooks price all of
+          Not in the model: injuries, who else is carrying the load, and game script. Sportsbooks price all of
           that in, so a big gap from a posted line usually means something is missing here.
         </p>
       </div>
@@ -141,6 +273,7 @@ export function PlayerLookup({ ratings }: { ratings: AsyncState<Ratings> }) {
   const [market, setMarket] = useState<PropsMarketKey>("rushing_yards");
   const [opponent, setOpponent] = useState("");
   const [lineText, setLineText] = useState("");
+  const [useWeather, setUseWeather] = useState(true);
 
   const name = useDebounced(text.trim(), 350);
   const line = parseLine(lineText);
@@ -163,8 +296,8 @@ export function PlayerLookup({ ratings }: { ratings: AsyncState<Ratings> }) {
   // Wait for the name lookup so a mismatched stat is never requested.
   const ready = name.length >= 2 && hits.data?.query === name && !hits.loading;
   const result = useAsync<PropsProjection | null>(
-    () => (ready ? fetchPropsProjection(name, fitted, opponent, lineDebounced) : Promise.resolve(null)),
-    [ready, name, fitted, opponent, lineDebounced],
+    () => (ready ? fetchPropsProjection(name, fitted, opponent, lineDebounced, useWeather) : Promise.resolve(null)),
+    [ready, name, fitted, opponent, lineDebounced, useWeather],
   );
 
   const teams = [...(ratings.data?.teams ?? [])].sort((a, b) => teamName(a.team).localeCompare(teamName(b.team)));
@@ -225,6 +358,10 @@ export function PlayerLookup({ ratings }: { ratings: AsyncState<Ratings> }) {
           />
         </div>
       </div>
+      <label className="lookup-toggle">
+        <input type="checkbox" checked={useWeather} onChange={(e) => setUseWeather(e.target.checked)} />
+        Adjust for the weather forecast
+      </label>
       {lineTyped && <p className="price-note">Enter the line as a number, like 68.5.</p>}
 
       <div className="lookup-examples">

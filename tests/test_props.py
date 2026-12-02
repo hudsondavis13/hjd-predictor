@@ -138,6 +138,7 @@ def test_api_project_returns_probabilities(client):
     body = r.json()
     assert body["p_over"] + body["p_under"] == pytest.approx(1.0)
     assert body["projection"] > 0
+    assert body["data_through"] == {"season": 2021, "week": 8} or set(body["data_through"]) == {"season", "week"}
 
 
 def test_api_project_errors(client):
@@ -220,9 +221,31 @@ def test_project_player_reports_fair_line_and_odds():
 
 
 def test_api_players_and_recent_games(client, monkeypatch):
-    monkeypatch.setattr(props_service, "next_game", lambda team: {"season": 2020, "week": 18, "opponent": "LAC", "home": True})
+    monkeypatch.setattr(props_service, "next_game", lambda team: {"season": 2020, "week": 18, "opponent": "LAC", "home": True, "home_team": "BUF", "gameday": "2099-01-01", "gametime": "13:00", "roof": "outdoors", "location": "Home"})
     assert client.get("/props/players", params={"q": "te"}).json()[0]["markets"] == ["receiving_yards", "receptions"]
     assert client.get("/props/players", params={"q": "x"}).json() == []
     body = client.get("/props/project", params={"player": "test", "market": "receiving_yards"}).json()
     assert body["opponent"] == "LAC" and body["opponent_source"] == "next game"
     assert len(body["recent_games"]) == 8 and body["recent_games"][-1]["value"] > 0
+
+
+
+def test_forecast_reliability_falls_with_lead_time_and_has_a_floor():
+    assert props.forecast_reliability(None) == 1.0
+    assert props.forecast_reliability(1) == 1.0
+    assert 0.5 < props.forecast_reliability(3) < 1.0
+    assert props.forecast_reliability(5) == 0.5 == props.forecast_reliability(14)
+
+
+def test_forecast_weather_effect_is_scaled_toward_none_for_distant_games():
+    rows = make_rows([60, 70, 55, 80, 65, 75, 60, 70, 85, 50, 65, 70] * 3)
+    state = props.train_state(rows, "receiving_yards")
+    state.xtx[props.F_WIND][props.F_WIND] = 500.0
+    state.xty[props.F_WIND] = -60.0  # wind has hurt in the past
+    state._betas.clear()
+    wx = {"roof": "outdoors", "temp": 50.0, "wind": 30.0, "precip": 0.0}
+    near = props.project_player(state, rows[-1], "KC", wx=wx, lead_days=0)
+    far = props.project_player(state, rows[-1], "KC", wx=wx, lead_days=6)
+    assert near["weather_factor"] < 1.0
+    assert abs(far["weather_factor"] - (1 + 0.5 * (near["weather_factor"] - 1))) < 1e-9
+    assert far["projection"] > near["projection"]

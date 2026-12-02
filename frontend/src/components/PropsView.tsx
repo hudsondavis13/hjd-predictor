@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { ApiError, fetchPropsBacktest, type PropsMarketKey, type Ratings } from "../api";
+import { ApiError, fetchPropsBacktest, type PropsBacktest, type PropsMarketKey, type Ratings } from "../api";
 import { fmtNumber, fmtPct, fmtSignedPct } from "../lib/format";
 import { averageImprovement, MARKET_META, MARKET_ORDER, relativeError, totalGames } from "../lib/props";
 import { useAsync, type AsyncState } from "../lib/useAsync";
 import { CalibrationChart, type CalibrationCopy } from "./CalibrationChart";
-import { ChartFrame } from "./ChartFrame";
+import { ChartFrame, DataTable } from "./ChartFrame";
 import { EmptyState } from "./EmptyState";
 import { Key } from "./Key";
 import { PlayerLookup } from "./PlayerLookup";
@@ -125,6 +125,204 @@ export function PropsView({ ratings }: { ratings: AsyncState<Ratings> }) {
         <PlayerLookup ratings={ratings} />
       </section>
 
+      <section className="section" aria-labelledby="weather-title">
+        <div className="section-head">
+          <h2 id="weather-title">Does weather matter?</h2>
+          <p className="lede">
+            Wind, cold and rain make passing harder, and the bigger the wind or the heavier the rain, the bigger the
+            adjustment. The model learns the size of each effect from past games, then applies it to the forecast for
+            the next game. Domes and closed roofs are never adjusted.
+          </p>
+        </div>
+
+        {b ? (
+          <>
+            {!b.rain_loaded && (
+              <p className="note">
+                Rain history isn’t loaded yet, so rain isn’t in the model. Run{" "}
+                <code>python scripts/fetch_weather_history.py</code> once, then restart the API.
+              </p>
+            )}
+            <div className="grid-2 grid-2--even" style={{ marginTop: 0 }}>
+              <div className="table-block">
+                <header>
+                  <h3>Quarterback passing yards by conditions</h3>
+                </header>
+                <DataTable
+                  columns={["Conditions", "Games", "Off before weather", "Off with weather"]}
+                  rows={[...b.markets.passing_yards.weather_impact.wind_bands, ...b.markets.passing_yards.weather_impact.rain_bands].map((band) => [
+                    band.label,
+                    fmtNumber(band.n),
+                    fmtSigned(band.bias_without),
+                    fmtSigned(band.bias_with),
+                  ])}
+                />
+              </div>
+              <div className="guide">
+                <h3>What the test found</h3>
+                <p>
+                  “Off” is the average of actual minus projected yards, so a negative number means the model was too
+                  high. Light conditions barely move it, and the miss grows as wind and rain get heavier. That is the
+                  pattern the weather terms are fitted to remove.
+                </p>
+                <p>{impactSummary(b)}</p>
+                <p>
+                  The test uses the weather that actually happened. A real forecast is off by a few degrees and miles
+                  per hour. Adding that kind of error in testing kept most of the gain.
+                </p>
+              </div>
+            </div>
+            <div className="table-block" style={{ marginTop: "var(--space-4, 24px)" }}>
+              <header>
+                <h3>Windy, freezing or rainy games, with and without weather</h3>
+              </header>
+              <DataTable
+                columns={["Stat", "Games", "Miss without", "Miss with", "Used"]}
+                rows={MARKET_ORDER.map((m) => {
+                  const w = b.markets[m].weather_impact;
+                  const used = m !== "rushing_yards";
+                  const dp = m === "receptions" ? 2 : 1;
+                  return [
+                    MARKET_META[m].label,
+                    `${fmtNumber(w.adverse_n)} (${fmtPct(w.adverse_share, 0)})`,
+                    w.adverse_mae_without === null ? "—" : w.adverse_mae_without.toFixed(dp),
+                    !used || w.adverse_mae_with === null ? "—" : w.adverse_mae_with.toFixed(dp),
+                    used ? "Yes" : "No",
+                  ];
+                })}
+              />
+              <p className="table-note">
+                Adverse means wind of 15 mph or more, 32°F or colder, or steady rain (0.1 inch or more), outdoors.
+              </p>
+            </div>
+          </>
+        ) : (
+          <EmptyState title={backtest.error ? "No weather results" : "Loading weather results"} />
+        )}
+      </section>
+
+      <section className="section" aria-labelledby="role-title">
+        <div className="section-head">
+          <h2 id="role-title">Does a changing role matter?</h2>
+          <p className="lede">
+            Yardage lags behind role. When a player’s share of his team’s offensive snaps jumps or drops, his old
+            numbers no longer describe him. The model compares his snap share over the last two games with his usual
+            share and adjusts the projection, by an amount it learns from past games.
+          </p>
+        </div>
+        {b ? (
+          <>
+            {!b.snaps_loaded && (
+              <p className="note">
+                Snap counts aren’t loaded yet, so role isn’t in the model. Run{" "}
+                <code>python scripts/fetch_snap_counts.py</code> once, then restart the API.
+              </p>
+            )}
+            <div className="grid-2 grid-2--even" style={{ marginTop: 0 }}>
+              <div className="table-block">
+                <header>
+                  <h3>Average miss when his role is changing</h3>
+                </header>
+                <DataTable
+                  columns={["Stat", "Role", "Games", "Off before", "Off with role"]}
+                  rows={MARKET_ORDER.flatMap((m) =>
+                    b.markets[m].snap_impact.bands
+                      .filter((band) => !band.label.startsWith("Steady"))
+                      .map((band) => {
+                        const dp = m === "receptions" ? 2 : 1;
+                        return [
+                          MARKET_META[m].label,
+                          band.label.startsWith("Role growing") ? "Growing" : "Shrinking",
+                          fmtNumber(band.n),
+                          fmtSigned(band.bias_without, dp),
+                          fmtSigned(band.bias_with, dp),
+                        ];
+                      }),
+                  )}
+                />
+              </div>
+              <div className="guide">
+                <h3>What the test found</h3>
+                <p>
+                  “Off” is actual minus projected, so a positive number means the model was too low. Growing and
+                  shrinking means snap share up or down by 10 points or more against his usual. Before the role input,
+                  the model was too low for players gaining snaps and too high for players losing them. The input
+                  closes most of that gap.
+                </p>
+                <p>
+                  Snap counts only start in 2012, and they describe past games. A player ruled out for this week
+                  isn’t visible to the model.
+                </p>
+              </div>
+            </div>
+          </>
+        ) : (
+          <EmptyState title={backtest.error ? "No role results" : "Loading role results"} />
+        )}
+      </section>
+
+      <section className="section" aria-labelledby="injury-title">
+        <div className="section-head">
+          <h2 id="injury-title">Do injuries matter?</h2>
+          <p className="lede">
+            The final injury report tells the model two things: whether the player himself is questionable, and which
+            teammates are out: at his position, his quarterback, and other pass catchers. When a starter is out, his snaps
+            and touches go to the players behind him, and the model learns how much from past games. Run the projection after the last report of the week
+            to use it fully.
+          </p>
+        </div>
+        {b ? (
+          <>
+            {!b.injuries_loaded && (
+              <p className="note">
+                Injury reports aren’t loaded yet, so injuries aren’t in the model. Run{" "}
+                <code>python scripts/fetch_injuries.py</code>, then restart the API.
+              </p>
+            )}
+            <div className="grid-2 grid-2--even" style={{ marginTop: 0 }}>
+              <div className="table-block">
+                <header>
+                  <h3>Average miss when the injury report matters</h3>
+                </header>
+                <DataTable
+                  columns={["Stat", "Situation", "Games", "Off before", "Off with injuries"]}
+                  rows={MARKET_ORDER.flatMap((m) =>
+                    b.markets[m].injury_impact.bands
+                      .filter((band) => !band.label.startsWith("No relevant"))
+                      .map((band) => {
+                        const dp = m === "receptions" ? 2 : 1;
+                        return [
+                          MARKET_META[m].label,
+                          band.label,
+                          fmtNumber(band.n),
+                          fmtSigned(band.bias_without, dp),
+                          fmtSigned(band.bias_with, dp),
+                        ];
+                      }),
+                  )}
+                />
+              </div>
+              <div className="guide">
+                <h3>What the test found</h3>
+                <p>
+                  “Off” is actual minus projected, so a positive number means the model was too low. Each projection in
+                  the test uses only the report that was posted before that game. The gap closes most for quarterbacks
+                  whose own starter is out and for players listed questionable who still played. It closes only part
+                  of the way for backups taking over from an injured starter. A missing quarterback helps the
+                  receiving projections a little, and a missing receiver or back barely moves anyone else’s.
+                </p>
+                <p>
+                  Only some games are affected, so overall accuracy moves a little. The gain is concentrated in the
+                  games where the report said something. Injury status is only as current as the last report loaded.
+                </p>
+              </div>
+            </div>
+          </>
+        ) : (
+          <EmptyState title={backtest.error ? "No injury results" : "Loading injury results"} />
+        )}
+      </section>
+
       <section className="section" aria-labelledby="props-calibration-title">
         <div className="section-head">
           <h2 id="props-calibration-title">Are the over and under chances honest?</h2>
@@ -180,4 +378,25 @@ export function PropsView({ ratings }: { ratings: AsyncState<Ratings> }) {
       </section>
     </>
   );
+}
+
+function fmtSigned(v: number, dp = 1): string {
+  return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(dp)}`;
+}
+
+/** One data-driven sentence on where adjusting for weather helped, from the adverse-game errors. */
+function impactSummary(b: PropsBacktest): string {
+  const helped: string[] = [];
+  const flat: string[] = [];
+  for (const m of MARKET_ORDER) {
+    const w = b.markets[m].weather_impact;
+    if (m === "rushing_yards" || w.adverse_mae_with === null || w.adverse_mae_without === null) continue;
+    const gain = (w.adverse_mae_without - w.adverse_mae_with) / w.adverse_mae_without;
+    (gain >= 0.01 ? helped : flat).push(MARKET_META[m].label.toLowerCase());
+  }
+  const parts: string[] = [];
+  if (helped.length) parts.push(`Adjusting for weather cut the miss in bad-weather games for ${helped.join(", ")}.`);
+  if (flat.length) parts.push(`It barely moved ${flat.join(", ")}.`);
+  parts.push("Rushing yards didn’t improve, so the model leaves weather out there.");
+  return parts.join(" ");
 }

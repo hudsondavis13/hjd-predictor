@@ -53,6 +53,7 @@ def load_games(path: Path | str = DEFAULT_PATH, include_playoffs: bool = True) -
                     "home_moneyline": home_ml,
                     "away_moneyline": away_ml,
                     "market_home_prob": market_home,
+                    "total_line": _num(row["total_line"]),
                 }
             )
     return games

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .odds import decimal_to_american
+from .weather import wx_features
 
 PLAYER_DIR = Path(__file__).resolve().parent.parent / "data" / "nflverse" / "player_stats"
 
@@ -43,6 +44,24 @@ EFF_PRIOR_PLAYS = {"run": 75.0, "pass": 105.0}  # about three games of plays pul
 EFF_SCALE = 0.1  # EPA per play that counts as one unit in the regression
 EFF_RIDGE = 300.0
 EFF_CLIP = (0.7, 1.4)
+N_TEAM_FEATURES = 2  # own offense, opposing defense
+N_FEATURES = 10  # plus wind, cold, rain, snap trend, teammates out, own status, QB out, pass catchers out
+F_WIND, F_COLD, F_WET, F_SNAP, F_ABSENT, F_STATUS, F_QB, F_PASS = 2, 3, 4, 5, 6, 7, 8, 9  # positions in the feature vector
+QB_CLIP = 1.5  # a starting quarterback's whole usual share is about one unit
+PASS_CLIP = 3.0
+PASS_POSITIONS = frozenset({"WR", "TE", "RB"})
+ABSENT_SCALE = 0.5  # half a lineup spot's worth of snaps missing counts as one unit
+ABSENT_CLIP = 2.0
+SNAP_RECENT = 2  # games that count as "lately" for snap share
+SNAP_MIN = 3  # games with snap data before the trend is used
+SNAP_SCALE = 0.25  # a 25-point swing in snap share counts as one unit in the regression
+SNAP_CLIP = 2.0
+SNAP_DEADBAND = 0.05  # swings smaller than 5 points of snap share are noise (garbage time, one-play injuries)
+ADVERSE_WIND = 15.0  # mph
+ADVERSE_TEMP = 32.0  # F
+WIND_BANDS = [("Calm, under 10 mph", 0, 10), ("Breezy, 10 to 15", 10, 15), ("Windy, 15 to 20", 15, 20), ("Very windy, 20+", 20, 1e9)]
+RAIN_BANDS = [("Dry", 0, 0.25), ("Light rain, under 0.1 in", 0.25, 2.5), ("Steady rain, 0.1 to 0.3 in", 2.5, 7.5), ("Heavy rain, 0.3 in+", 7.5, 1e9)]
+ADVERSE_PRECIP = 2.5  # mm over the game, a steady light rain or more
 
 
 @dataclass(frozen=True)
@@ -55,14 +74,17 @@ class MarketSpec:
     usage_min: float
     floor: float  # recent average below this would not get a posted line
     kind: str = "pass"  # which team efficiency drives it: "run" or "pass"
+    weather: bool = True  # False where weather did not improve the backtest (rushing yards)
+    snaps: bool = True  # False where snap share did not improve the backtest
+    injuries: bool = True  # False where injury inputs did not improve the backtest
 
 
 MARKETS: dict[str, MarketSpec] = {
     m.name: m
     for m in [
         MarketSpec("passing_yards", "Passing yards", "passing_yards", frozenset({"QB"}), "attempts", 1, 150.0),
-        MarketSpec("rushing_yards", "Rushing yards", "rushing_yards", frozenset({"RB"}), "carries", 1, 30.0, "run"),
-        MarketSpec("receiving_yards", "Receiving yards", "receiving_yards", frozenset({"WR", "TE"}), "targets", 1, 25.0),
+        MarketSpec("rushing_yards", "Rushing yards", "rushing_yards", frozenset({"RB", "QB"}), "carries", 1, 30.0, "run", False),
+        MarketSpec("receiving_yards", "Receiving yards", "receiving_yards", frozenset({"WR", "TE", "RB"}), "targets", 1, 25.0),
         MarketSpec("receptions", "Receptions", "receptions", frozenset({"WR", "TE", "RB"}), "targets", 1, 2.5),
     ]
 }
@@ -76,7 +98,7 @@ def load_player_games(directory: Path | str = PLAYER_DIR) -> list[dict]:
     needed = {
         "player_id", "player_display_name", "position", "season", "week", "season_type", "team",
         "opponent_team", "attempts", "carries", "targets", "passing_yards", "rushing_yards",
-        "receiving_yards", "receptions", "rushing_epa", "passing_epa", "sacks_suffered",
+        "receiving_yards", "receptions", "rushing_epa", "passing_epa", "sacks_suffered", "game_id",
     }
     rows: list[dict] = []
     for path in sorted(Path(directory).glob("*.csv")):
@@ -246,9 +268,13 @@ class MarketState:
     cv2_sum: float = 0.0
     cv2_n: int = 0
     efficiency: TeamEfficiency = field(default_factory=TeamEfficiency)
-    # ridge regression of (actual / projection - 1) on [own offense, opposing defense] efficiency
-    xtx: list[list[float]] = field(default_factory=lambda: [[0.0, 0.0], [0.0, 0.0]])
-    xty: list[float] = field(default_factory=lambda: [0.0, 0.0])
+    snap_pct: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))  # offensive snap share per game
+    team_of: dict[str, str] = field(default_factory=dict)  # latest team and position per player
+    pos_of: dict[str, str] = field(default_factory=dict)
+    # ridge regression of (actual / projection - 1) on [own offense, opposing defense, wind, cold, rain, snap trend]
+    xtx: list[list[float]] = field(default_factory=lambda: [[0.0] * N_FEATURES for _ in range(N_FEATURES)])
+    xty: list[float] = field(default_factory=lambda: [0.0] * N_FEATURES)
+    _betas: dict = field(default_factory=dict, repr=False)
 
     def position_mean(self, position: str) -> float:
         n = self.position_n[position]
@@ -277,38 +303,143 @@ class MarketState:
             return base * self.opponent_factor(defense), base
         return base, base
 
-    # --- team efficiency
-    def features(self, team: str, defense: str | None) -> tuple[float, float]:
+    # --- team efficiency and weather
+    def snap_trend(self, player_id: str) -> float:
+        """How his snap share lately compares with his usual, in 25-point units (0 until enough games)."""
+        hist = self.snap_pct.get(player_id)
+        if not hist or len(hist) < SNAP_MIN:
+            return 0.0
+        num, den = _weighted_mean(hist, HALF_LIFE_GAMES)
+        delta = sum(hist[-SNAP_RECENT:]) / len(hist[-SNAP_RECENT:]) - num / den
+        delta = math.copysign(max(abs(delta) - SNAP_DEADBAND, 0.0), delta)  # only the part beyond the dead zone counts
+        return min(max(delta / SNAP_SCALE, -SNAP_CLIP), SNAP_CLIP)
+
+    def usual_share(self, player_id: str) -> float | None:
+        hist = self.snap_pct.get(player_id)
+        if not hist or len(hist) < SNAP_MIN:
+            return None
+        num, den = _weighted_mean(hist, HALF_LIFE_GAMES)
+        return num / den
+
+    def absence(
+        self, player_id: str, team: str, position: str, season: int, week: int, injuries: dict | None
+    ) -> tuple[float, list[dict]]:
+        """Teammates at his position listed Out or Doubtful, as (units of missing usual snap share, who)."""
+        if not injuries:
+            return 0.0, []
+        total, who = 0.0, []
+        for gsis, name in injuries["out"].get((season, week, team), []):
+            if gsis == player_id or self.team_of.get(gsis) != team or self.pos_of.get(gsis) != position:
+                continue
+            share = self.usual_share(gsis)
+            if share:
+                total += share
+                who.append({"name": name, "usual_snap_share": share, "status": injuries["status"].get((season, week, gsis))})
+        return min(total / ABSENT_SCALE, ABSENT_CLIP), who
+
+    def related_out(
+        self, player_id: str, team: str, position: str, season: int, week: int, injuries: dict | None
+    ) -> tuple[float, list[dict], float, list[dict]]:
+        """The passing game around him: (QB units out, who, pass-catcher units out, who).
+
+        A quarterback out matters to everyone but quarterbacks. Receivers, tight ends and backs out
+        matter to the other positions in that group, and to the quarterback; same-position absences
+        are handled by `absence`.
+        """
+        if not injuries:
+            return 0.0, [], 0.0, []
+        qb_total = pass_total = 0.0
+        qb_who: list[dict] = []
+        pass_who: list[dict] = []
+        for gsis, name in injuries["out"].get((season, week, team), []):
+            if gsis == player_id or self.team_of.get(gsis) != team:
+                continue
+            their = self.pos_of.get(gsis)
+            share = self.usual_share(gsis)
+            if not share:
+                continue
+            entry = {"name": name, "usual_snap_share": share, "status": injuries["status"].get((season, week, gsis)), "position": their}
+            if their == "QB" and position != "QB":
+                qb_total += share
+                qb_who.append(entry)
+            elif their in PASS_POSITIONS and their != position:
+                pass_total += share
+                pass_who.append(entry)
+        return min(qb_total, QB_CLIP), qb_who, min(pass_total / ABSENT_SCALE, PASS_CLIP), pass_who
+
+    def features(
+        self, team: str, defense: str | None, wx: dict | None = None, trend: float = 0.0,
+        absent: float = 0.0, status: float = 0.0, qb: float = 0.0, passout: float = 0.0,
+    ) -> tuple[float, ...]:
         kind = self.spec.kind
         own = self.efficiency.rating(team, "off", kind) / EFF_SCALE
         # a defense that allows more EPA per play is a better matchup, so the sign is already "good for us"
         against = self.efficiency.rating(defense, "def", kind) / EFF_SCALE if defense else 0.0
-        return own, against
+        wind, cold, wet = wx_features(wx)
+        return own, against, wind, cold, wet, trend, absent, status, qb, passout
 
-    def efficiency_betas(self) -> tuple[float, float]:
-        a = self.xtx[0][0] + EFF_RIDGE
-        b = self.xtx[0][1]
-        c = self.xtx[1][0]
-        d = self.xtx[1][1] + EFF_RIDGE
-        det = a * d - b * c
-        return (
-            (d * self.xty[0] - b * self.xty[1]) / det,
-            (-c * self.xty[0] + a * self.xty[1]) / det,
-        )
+    def active(
+        self, weather: bool | None = None, snaps: bool | None = None, injuries: bool | None = None
+    ) -> tuple[int, ...]:
+        """Which features are switched on for this market (None means the market's own setting)."""
+        use_weather = self.spec.weather if weather is None else weather
+        use_snaps = self.spec.snaps if snaps is None else snaps
+        idx = [0, 1]
+        if use_weather:
+            idx += [F_WIND, F_COLD, F_WET]
+        if use_snaps:
+            idx.append(F_SNAP)
+        if self.spec.injuries if injuries is None else injuries:
+            idx += [F_ABSENT, F_STATUS, F_QB, F_PASS]
+        return tuple(idx)
 
-    def efficiency_factor(self, team: str, defense: str | None) -> float:
-        x = self.features(team, defense)
-        b = self.efficiency_betas()
-        factor = 1.0 + b[0] * x[0] + b[1] * x[1]
+    def efficiency_betas(self, which: int | tuple[int, ...] = N_TEAM_FEATURES) -> tuple[float, ...]:
+        """Ridge weights for a subset of the features (an int k means the first k), in the order given."""
+        idx = tuple(range(which)) if isinstance(which, int) else tuple(which)
+        cached = self._betas.get(idx)
+        if cached is not None:
+            return cached
+        k = len(idx)
+        a = [[self.xtx[i][j] + (EFF_RIDGE if i == j else 0.0) for j in idx] + [self.xty[i]] for i in idx]
+        for col in range(k):  # Gaussian elimination with partial pivoting
+            pivot = max(range(col, k), key=lambda r: abs(a[r][col]))
+            a[col], a[pivot] = a[pivot], a[col]
+            for r in range(k):
+                if r != col:
+                    f = a[r][col] / a[col][col]
+                    a[r] = [x - f * y for x, y in zip(a[r], a[col])]
+        betas = tuple(a[i][k] / a[i][i] for i in range(k))
+        self._betas[idx] = betas  # the weights only change when learn_efficiency runs
+        return betas
+
+    def efficiency_factor(
+        self, team: str, defense: str | None, wx: dict | None = None, weather: bool | None = None,
+        snaps: bool | None = None, trend: float = 0.0, injuries: bool | None = None, absent: float = 0.0,
+        status: float = 0.0, qb: float = 0.0, passout: float = 0.0,
+    ) -> float:
+        """Multiplier on the projection. Weather and snaps count only where the market uses them, unless overridden."""
+        x = self.features(team, defense, wx, trend, absent, status, qb, passout)
+        idx = self.active(weather, snaps, injuries)
+        b = self.efficiency_betas(idx)
+        factor = 1.0 + sum(bi * x[i] for bi, i in zip(b, idx))
         return min(max(factor, EFF_CLIP[0]), EFF_CLIP[1])
 
-    def learn_efficiency(self, x: tuple[float, float], base: float, value: float) -> None:
+    def weather_only_factor(self, wx: dict | None) -> float:
+        """How much this game's weather moved results, from the weights learned so far (1.0 = none)."""
+        wind, cold, wet = wx_features(wx)
+        idx = self.active(True)
+        b = dict(zip(idx, self.efficiency_betas(idx)))
+        return min(max(1.0 + b[F_WIND] * wind + b[F_COLD] * cold + b[F_WET] * wet, 0.75), 1.25)
+
+    def learn_efficiency(self, x: tuple[float, ...], base: float, value: float) -> None:
         if base <= 0:
             return
+        x = tuple(x) + (0.0,) * (N_FEATURES - len(x))
         y = min(max(value / base - 1.0, -1.0), 2.0)
-        for i in range(2):
+        self._betas.clear()
+        for i in range(N_FEATURES):
             self.xty[i] += x[i] * y
-            for j in range(2):
+            for j in range(N_FEATURES):
                 self.xtx[i][j] += x[i] * x[j]
 
     @property
@@ -369,8 +500,15 @@ def _weeks(rows: list[dict]):
         i = j
 
 
-def replay(rows: list[dict], market: str, eval_from: int = 2008) -> tuple[MarketState, list[dict]]:
+def replay(
+    rows: list[dict], market: str, eval_from: int = 2008, weather: dict[str, dict] | None = None,
+    snaps: dict[tuple[str, str], float] | None = None, injuries: dict | None = None,
+) -> tuple[MarketState, list[dict]]:
     """Walk every week in order. Predict first, then learn, so nothing sees its own outcome.
+
+    `weather` maps game_id to the conditions at that game (roof, temp, wind, precip). `snaps` maps
+    (game_id, player_id) to his offensive snap share in that game. Without either, those inputs are
+    zero and the model reduces to what is left.
 
     Returns the final state (for live projections) and one record per scored player-game.
     """
@@ -395,7 +533,12 @@ def replay(rows: list[dict], market: str, eval_from: int = 2008) -> tuple[Market
                 and len(state.history[pid]) >= MIN_EVAL_HISTORY
                 and sum(recent) / len(recent) >= spec.floor
             )
-            x = state.features(r["team"], r["opponent_team"]) if eligible else None
+            wx = weather.get(r.get("game_id")) if weather else None
+            trend = state.snap_trend(pid) if snaps else 0.0
+            absent, who = state.absence(pid, r["team"], r["position"], r["season"], r["week"], injuries)
+            status = 1.0 if injuries and injuries["status"].get((r["season"], r["week"], pid)) in ("Questionable", "Doubtful") else 0.0
+            qb_out, _, pass_out, _ = state.related_out(pid, r["team"], r["position"], r["season"], r["week"], injuries)
+            x = state.features(r["team"], r["opponent_team"], wx, trend, absent, status, qb_out, pass_out) if eligible else None
             if eligible and r["season"] >= eval_from:
                 mu_opp, mu_base = proj  # mu_base: player history only, mu_opp: opponent-ratio ablation
                 naive = sum(recent) / len(recent)
@@ -403,15 +546,29 @@ def replay(rows: list[dict], market: str, eval_from: int = 2008) -> tuple[Market
                 season_avg = sum(this_season) / len(this_season) if this_season else naive
                 line = _pseudo_line(last5[pid][-8:])
                 cv2 = state.cv2
-                mu = mu_base * state.efficiency_factor(r["team"], r["opponent_team"])  # headline model
+                inj = {"absent": absent, "status": status, "qb": qb_out, "passout": pass_out}
+                mu_team = mu_base * state.efficiency_factor(r["team"], r["opponent_team"], wx, weather=False, trend=trend, **inj)
+                mu_nosnap = mu_base * state.efficiency_factor(r["team"], r["opponent_team"], wx, snaps=False, **inj)
+                mu_noinj = mu_base * state.efficiency_factor(r["team"], r["opponent_team"], wx, trend=trend, injuries=False)
+                mu = mu_base * state.efficiency_factor(r["team"], r["opponent_team"], wx, trend=trend, **inj)  # headline model
+                wind, temp, precip = (wx or {}).get("wind"), (wx or {}).get("temp"), (wx or {}).get("precip")
+                outdoors = bool(wx) and wx.get("roof") not in ("dome", "closed")
+                adverse = outdoors and (
+                    (wind or 0) >= ADVERSE_WIND
+                    or (temp is not None and temp <= ADVERSE_TEMP)
+                    or (precip or 0) >= ADVERSE_PRECIP
+                )
                 out.append(
                     {
                         "season": r["season"], "week": r["week"], "player": r["player_display_name"],
                         "team": r["team"], "opponent": r["opponent_team"], "actual": value,
-                        "projection": mu, "projection_base": mu_base, "projection_opp": mu_opp,
+                        "projection": mu, "projection_team": mu_team, "projection_base": mu_base,
+                        "projection_opp": mu_opp, "adverse_weather": adverse, "outdoors": outdoors, "snap_trend": trend, "projection_no_snap": mu_nosnap, "absent": absent, "own_status": status, "qb_out": qb_out, "pass_out": pass_out,
+                        "projection_no_injury": mu_noinj, "wind": wind, "temp": temp, "precip": precip,
                         "last5": naive, "season_avg": season_avg,
                         "position_mean": state.position_mean(r["position"]), "line": line,
-                        "p_over": prob_over(line, mu, cv2), "p_over_base": prob_over(line, mu_base, cv2),
+                        "p_over": prob_over(line, mu, cv2), "p_over_no_snap": prob_over(line, mu_nosnap, cv2), "p_over_no_injury": prob_over(line, mu_noinj, cv2), "p_over_team": prob_over(line, mu_team, cv2),
+                        "p_over_base": prob_over(line, mu_base, cv2),
                         "went_over": value > line,
                     }
                 )
@@ -421,15 +578,28 @@ def replay(rows: list[dict], market: str, eval_from: int = 2008) -> tuple[Market
             if x is not None and base is not None:
                 state.learn_efficiency(x, base, value)
             if _qualifies(spec, r):
-                state.learn(r, value, base)
+                clean = value
+                if spec.weather and weather:
+                    clean = value / state.weather_only_factor(weather.get(r.get("game_id")))
+                state.learn(r, clean, base)
                 last5[r["player_id"]].append(value)
                 by_season[(r["player_id"], r["season"])].append(value)
+        for r in week:  # who is on which team, and how much each player plays, for every position
+            state.team_of[r["player_id"]] = r["team"]
+            state.pos_of[r["player_id"]] = r["position"]
+            if snaps:
+                share = snaps.get((r.get("game_id"), r["player_id"]))
+                if share is not None:
+                    state.snap_pct[r["player_id"]].append(share)
         state.efficiency.update_week(week)
     return state, out
 
 
-def walk_forward_market(rows: list[dict], market: str, eval_from: int = 2008) -> list[dict]:
-    return replay(rows, market, eval_from)[1]
+def walk_forward_market(
+    rows: list[dict], market: str, eval_from: int = 2008, weather: dict[str, dict] | None = None,
+    snaps: dict[tuple[str, str], float] | None = None, injuries: dict | None = None,
+) -> list[dict]:
+    return replay(rows, market, eval_from, weather, snaps, injuries)[1]
 
 
 def _brier(ps: list[float], ys: list[bool]) -> float:
@@ -465,7 +635,8 @@ def summarize_market(records: list[dict]) -> dict:
     if n == 0:
         return {"n": 0}
     predictors = {
-        "model": "projection", "model_player_only": "projection_base", "model_with_opponent": "projection_opp", "last5": "last5",
+        "model": "projection", "model_no_weather": "projection_team", "model_player_only": "projection_base",
+        "model_with_opponent": "projection_opp", "model_no_snap": "projection_no_snap", "model_no_injury": "projection_no_injury", "last5": "last5",
         "season_avg": "season_avg", "position_mean": "position_mean",
     }
     errors = {
@@ -484,6 +655,80 @@ def summarize_market(records: list[dict]) -> dict:
     ll_const = -(rate * math.log(rate) + (1 - rate) * math.log(1 - rate)) if 0 < rate < 1 else 0.0
     brier = _brier(ps, ys)
     base_ps = [r["p_over_base"] for r in records]
+    team_ps = [r["p_over_team"] for r in records]
+    adverse = [r for r in records if r["adverse_weather"]]
+    def bands(key: str, spec: list) -> list[dict]:
+        out_bands = []
+        usable = [r for r in records if r.get("outdoors") and r.get(key) is not None]
+        for label, lo, hi in spec:
+            grp = [r for r in usable if lo <= r[key] < hi]
+            if not grp:
+                continue
+            out_bands.append(
+                {
+                    "label": label, "n": len(grp),
+                    "bias_without": sum(r["actual"] - r["projection_team"] for r in grp) / len(grp),
+                    "bias_with": sum(r["actual"] - r["projection"] for r in grp) / len(grp),
+                    "mae_without": _mae([(r["projection_team"], r["actual"]) for r in grp]),
+                    "mae_with": _mae([(r["projection"], r["actual"]) for r in grp]),
+                }
+            )
+        return out_bands
+
+    SNAP_BANDS = [
+        ("Role shrinking, snap share down 10+ points", -1e9, -0.2),
+        ("Steady", -0.2, 0.2),
+        ("Role growing, snap share up 10+ points", 0.2, 1e9),
+    ]
+    snap_bands = []
+    snapped = [r for r in records if r.get("snap_trend")]
+    for label, lo, hi in SNAP_BANDS:
+        grp = [r for r in snapped if lo <= r["snap_trend"] < hi]
+        if grp:
+            snap_bands.append(
+                {
+                    "label": label, "n": len(grp),
+                    "bias_without": sum(r["actual"] - r["projection_no_snap"] for r in grp) / len(grp),
+                    "bias_with": sum(r["actual"] - r["projection"] for r in grp) / len(grp),
+                    "mae_without": _mae([(r["projection_no_snap"], r["actual"]) for r in grp]),
+                    "mae_with": _mae([(r["projection"], r["actual"]) for r in grp]),
+                }
+            )
+    snap_impact = {"n": len(snapped), "share": len(snapped) / n, "bands": snap_bands}
+
+    INJURY_BANDS = [
+        ("No relevant injuries", lambda r: not (r["absent"] or r["own_status"] or r["qb_out"] or r["pass_out"])),
+        ("A part-timer is out at his position", lambda r: 0 < r["absent"] < 1),
+        ("A starter is out at his position", lambda r: r["absent"] >= 1),
+        ("His quarterback is out", lambda r: r["qb_out"] > 0),
+        ("A receiver, tight end or back is out", lambda r: r["pass_out"] > 0),
+        ("He is listed questionable", lambda r: r["own_status"] > 0),
+    ]
+    injury_bands = []
+    for label, test in INJURY_BANDS:
+        grp = [r for r in records if test(r)]
+        if grp:
+            injury_bands.append(
+                {
+                    "label": label, "n": len(grp),
+                    "bias_without": sum(r["actual"] - r["projection_no_injury"] for r in grp) / len(grp),
+                    "bias_with": sum(r["actual"] - r["projection"] for r in grp) / len(grp),
+                    "mae_without": _mae([(r["projection_no_injury"], r["actual"]) for r in grp]),
+                    "mae_with": _mae([(r["projection"], r["actual"]) for r in grp]),
+                }
+            )
+    flagged = [r for r in records if r["absent"] > 0 or r["own_status"] > 0 or r["qb_out"] > 0 or r["pass_out"] > 0]
+    injury_impact = {"n": len(flagged), "share": len(flagged) / n, "bands": injury_bands}
+
+    weather_impact = {
+        "wind_bands": bands("wind", WIND_BANDS),
+        "rain_bands": bands("precip", RAIN_BANDS),
+        "adverse_n": len(adverse),
+        "adverse_share": len(adverse) / n,
+        "adverse_mae_with": _mae([(r["projection"], r["actual"]) for r in adverse]) if adverse else None,
+        "adverse_mae_without": _mae([(r["projection_team"], r["actual"]) for r in adverse]) if adverse else None,
+        "adverse_bias_without": sum(r["actual"] - r["projection_team"] for r in adverse) / len(adverse) if adverse else None,
+    }
     return {
         "n": n,
         "first_season": min(r["season"] for r in records),
@@ -492,6 +737,13 @@ def summarize_market(records: list[dict]) -> dict:
         "bias": sum(r["actual"] - r["projection"] for r in records) / n,
         "over_rate": rate,
         "brier": brier,
+        "weather_impact": weather_impact,
+        "snap_impact": snap_impact,
+        "injury_impact": injury_impact,
+        "brier_no_injury": _brier([r["p_over_no_injury"] for r in records], ys),
+        "brier_no_snap": _brier([r["p_over_no_snap"] for r in records], ys),
+        "brier_no_weather": _brier(team_ps, ys),
+        "log_loss_no_weather": _log_loss(team_ps, ys),
         "brier_player_only": _brier(base_ps, ys),
         "log_loss_player_only": _log_loss(base_ps, ys),
         "brier_constant": brier_const,
@@ -502,33 +754,94 @@ def summarize_market(records: list[dict]) -> dict:
     }
 
 
-def backtest_all(rows: list[dict], eval_from: int = 2008) -> dict[str, dict]:
-    return {name: summarize_market(walk_forward_market(rows, name, eval_from)) for name in MARKETS}
+def backtest_all(
+    rows: list[dict], eval_from: int = 2008, weather: dict[str, dict] | None = None,
+    snaps: dict[tuple[str, str], float] | None = None, injuries: dict | None = None,
+) -> dict[str, dict]:
+    return {name: summarize_market(replay(rows, name, eval_from, weather, snaps, injuries)[1]) for name in MARKETS}
 
 
 # ---------------------------------------------------------------- live projection
 
 
-def train_state(rows: list[dict], market: str) -> MarketState:
+def train_state(
+    rows: list[dict], market: str, weather: dict[str, dict] | None = None,
+    snaps: dict[tuple[str, str], float] | None = None, injuries: dict | None = None,
+) -> MarketState:
     """Replay all history so the state reflects every game played so far."""
-    return replay(rows, market)[0]
+    return replay(rows, market, weather=weather, snaps=snaps, injuries=injuries)[0]
 
 
-def project_player(state: MarketState, row: dict, defense: str | None, line: float | None = None) -> dict | None:
+def forecast_reliability(lead_days: float | None) -> float:
+    """How much of the learned weather effect to apply to a forecast, by how far away the game is.
+
+    The backtest used the weather that actually happened. A forecast is noisier, most of all for
+    rain and several days out, and a noisy input should count for less. This is a cautious
+    assumption (full weight within a day, half weight from five days out), not a measured value.
+    """
+    if lead_days is None or lead_days <= 1:
+        return 1.0
+    return max(0.5, 1.0 - 0.125 * (lead_days - 1))
+
+
+def project_player(
+    state: MarketState, row: dict, defense: str | None, line: float | None = None, wx: dict | None = None,
+    injuries: dict | None = None, game: tuple[int, int] | None = None, lead_days: float | None = None,
+) -> dict | None:
     """Projection for a player's next game from a trained state; `row` is any of their rows."""
     proj = state.project(row["player_id"], row["position"], defense)
     if proj is None:
         return None
     with_opp, base = proj
-    factor = state.efficiency_factor(row["team"], defense)
-    own, against = state.features(row["team"], defense)
+    # The same model with calm weather, so the weather effect is exactly the wind, cold and rain terms.
+    trend = state.snap_trend(row["player_id"])
+    # Injury report for the upcoming game: his own status, and which teammates at his position are out.
+    absent, who, own_status = 0.0, [], None
+    qb_out, qb_who, pass_out, pass_who = 0.0, [], 0.0, []
+    if injuries and game:
+        absent, who = state.absence(row["player_id"], row["team"], row["position"], game[0], game[1], injuries)
+        qb_out, qb_who, pass_out, pass_who = state.related_out(
+            row["player_id"], row["team"], row["position"], game[0], game[1], injuries
+        )
+        own_status = injuries["status"].get((game[0], game[1], row["player_id"]))
+    status = 1.0 if own_status in ("Questionable", "Doubtful") else 0.0
+    inj = {"absent": absent, "status": status, "qb": qb_out, "passout": pass_out}
+    factor_snap = state.efficiency_factor(row["team"], defense, None, trend=trend)
+    factor_team = state.efficiency_factor(row["team"], defense, None, trend=trend, **inj)
+    factor = state.efficiency_factor(row["team"], defense, wx, trend=trend, **inj)
+    factor_matchup = state.efficiency_factor(row["team"], defense, None)  # same model, no role or injury input
+    own, against, *_ = state.features(row["team"], defense, wx)
+    snaps_seen = state.snap_pct.get(row["player_id"]) or []
+    reliability = forecast_reliability(lead_days) if wx else 1.0
+    weather_full = factor / factor_team if factor_team else 1.0
+    weather_applied = 1.0 + reliability * (weather_full - 1.0)
+    factor = factor_team * weather_applied
     mean = base * factor
     median = gamma_median(mean, state.cv2)
     out = {
         "player": row["player_display_name"], "team": row["team"], "position": row["position"],
         "market": state.spec.name, "opponent": defense, "projection": mean,
         "projection_player_only": base, "projection_with_opponent": with_opp,
-        "efficiency_factor": factor,
+        "efficiency_factor": factor_matchup,
+        "projection_with_matchup": base * factor_matchup,
+        "projection_with_role": base * factor_snap,
+        "weather_factor": weather_applied,
+        "weather_factor_full": weather_full,
+        "weather_reliability": reliability,
+        "lead_days": lead_days,
+        "weather_used": state.spec.weather,
+        "snap_used": state.spec.snaps and len(snaps_seen) >= SNAP_MIN,
+        "snap_factor": factor_snap / factor_matchup if factor_matchup else 1.0,
+        "injury_used": state.spec.injuries,
+        "injury_factor": factor_team / factor_snap if factor_snap else 1.0,
+        "own_status": own_status,
+        "teammates_out": who,
+        "qb_out": qb_who,
+        "pass_catchers_out": pass_who,
+        "report_posted": bool(injuries and game and (game[0], game[1]) in injuries["posted"]),
+        "snap_recent": sum(snaps_seen[-SNAP_RECENT:]) / len(snaps_seen[-SNAP_RECENT:]) if snaps_seen else None,
+        "snap_usual": (lambda w: w[0] / w[1])(_weighted_mean(snaps_seen, HALF_LIFE_GAMES)) if snaps_seen else None,
+        "projection_without_weather": base * factor_team,
         "own_offense_epa_per_play": own * EFF_SCALE,  # vs league average, trailing
         "opponent_defense_epa_per_play": against * EFF_SCALE,  # EPA per play allowed vs league average
         "efficiency_kind": state.spec.kind,

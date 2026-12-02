@@ -8,7 +8,9 @@ import { EmptyState } from "./components/EmptyState";
 import { Hero } from "./components/Hero";
 import { KpiStrip } from "./components/KpiStrip";
 import { Matchup } from "./components/Matchup";
+import { GameView } from "./components/GameView";
 import { PropsView } from "./components/PropsView";
+import { SlateView } from "./components/SlateView";
 import { SegmentedControl } from "./components/SegmentedControl";
 import { ThemeToggle } from "./components/ThemeToggle";
 import {
@@ -20,7 +22,9 @@ import {
   type SeasonFilter,
 } from "./lib/stats";
 import { useAsync } from "./lib/useAsync";
-import { useHashView } from "./lib/useHashView";
+import { EdgesView } from "./components/EdgesView";
+import { PropsByGame } from "./components/PropsByGame";
+import { useRoute } from "./lib/useHashView";
 
 const START_BANKROLL = 1000;
 
@@ -29,7 +33,8 @@ export default function App() {
   const backtest = useAsync(fetchBacktest, []);
   const ratings = useAsync(fetchRatings, []);
   const [season, setSeason] = useState<SeasonFilter>("all");
-  const view = useHashView();
+  const route = useRoute();
+  const view = route.name;
 
   const all = useMemo(() => bets.data ?? [], [bets.data]);
   const seasons = useMemo(() => seasonsIn(all), [all]);
@@ -54,18 +59,35 @@ export default function App() {
           <span className="brand-sub">NFL betting analytics</span>
         </div>
         <nav className="nav" aria-label="Sections">
-          <a href="#games" aria-current={view === "games" ? "page" : undefined}>
+          <a href="#slate" aria-current={view === "slate" || view === "game" ? "page" : undefined}>
             Games
           </a>
+          <a href="#edges" aria-current={view === "edges" ? "page" : undefined}>
+            Edges
+          </a>
           <a href="#props" aria-current={view === "props" ? "page" : undefined}>
-            Player props
+            Props
+          </a>
+          <a href="#lookup" aria-current={view === "lookup" ? "page" : undefined}>
+            Player lookup
+          </a>
+          <a href="#model" aria-current={view === "model" ? "page" : undefined}>
+            Model and bets
           </a>
         </nav>
         <ThemeToggle />
       </header>
 
       <main className="page">
-        {view === "props" ? (
+        {route.name === "slate" ? (
+          <SlateView />
+        ) : route.name === "game" ? (
+          <GameView id={route.id} />
+        ) : view === "edges" ? (
+          <EdgesView />
+        ) : view === "props" ? (
+          <PropsByGame />
+        ) : view === "lookup" ? (
           <PropsView ratings={ratings} />
         ) : (
           <>
@@ -180,7 +202,8 @@ export default function App() {
           </p>
           <p>
             Game results, player stats, and historical odds come from{" "}
-            <a href="https://github.com/nflverse/nfldata">nflverse</a>. The data is served by the{" "}
+            <a href="https://github.com/nflverse/nfldata">nflverse</a>, and forecasts from{" "}
+            <a href="https://open-meteo.com">Open-Meteo</a>. The data is served by the{" "}
             <a href={API_DOCS_URL}>HJD Predictor API</a>.
           </p>
         </footer>

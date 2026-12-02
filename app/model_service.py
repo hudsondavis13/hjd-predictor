@@ -31,6 +31,16 @@ def trained_model() -> EloModel:
     return train(load_games())
 
 
+@lru_cache(maxsize=1)
+def totals_model():
+    """The totals model run through every completed game, with its learned weather effect."""
+    from . import totals, weather
+
+    if not DEFAULT_PATH.exists():
+        raise FileNotFoundError("NFL data not found. Run `python scripts/fetch_data.py` first.")
+    return totals.train(load_games(), weather.load_history(DEFAULT_PATH))
+
+
 def fair_american(prob: float) -> int:
     """Fair (no-vig) American odds for a probability."""
     prob = min(max(prob, 1e-6), 1 - 1e-6)
