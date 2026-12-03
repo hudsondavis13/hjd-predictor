@@ -1,7 +1,8 @@
 """The weekly slate: every game with the market's lines and the Elo model's view of each.
 
 Lines come from the nflverse schedule file (spread, total and moneylines, with the juice). The
-model side is the Elo win probability, plus a totals model (app/totals.py) for the over/under.
+model side is the game engine (app/engine.py): Elo win probability and a totals model, both adjusted for the
+quarterbacks and the skill players on the injury report (app/lineup.py).
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import csv
 from functools import lru_cache
 from pathlib import Path
 
-from . import edges, model_service, odds, totals, weather
+from . import edges, injuries as injuries_mod, lines as lines_mod, model_service, odds, totals, weather
 from .data import DEFAULT_PATH as GAMES_PATH
 
 ELO_PER_POINT = 25.0  # a common rule of thumb: about 25 Elo points per point of spread
@@ -56,49 +57,86 @@ def _market(g: dict) -> dict:
     }
 
 
-def _model(g: dict, market: dict) -> dict | None:
+def _qb_name(eng, g: dict, side: str, pid: str | None) -> str | None:
+    if pid and pid == (g.get(f"{side}_qb_id") or None):
+        return g.get(f"{side}_qb_name") or eng.lineup.index["names"].get(pid)
+    return eng.lineup.index["names"].get(pid) if pid else None
+
+
+def _lineup(g: dict, eng, played: bool) -> dict:
+    """The quarterbacks and skill players the model assumes for a game, from the schedule and the injury report."""
+    season, week = int(g["season"]), int(g["week"])
+    posted = (season, week) in eng.injuries["posted"]
+    known = injuries_mod.known(eng.injuries, season, week)
+    sides = {}
+    for side in ("home", "away"):
+        team = g[f"{side}_team"]
+        listed = g.get(f"{side}_qb_id") or None
+        if played or not known:
+            pid, replaced = listed or eng.lineup.last_starter.get(team), False
+        else:
+            pid, replaced = eng.lineup.resolve_starter(team, listed, eng.injuries["status"], season, week)
+        sides[side] = {"team": team, "qb_id": pid, "replaced": replaced, "listed_id": listed}
+    return {"posted": posted, "known": known, "sides": sides}
+
+
+def _predict(g: dict, wx: dict | None, reliability: float):
+    """The engine's projection for a game plus the lineup it assumed, or None without data."""
     try:
-        pred = model_service.predict(g["home_team"], g["away_team"], g["location"] == "Neutral")
-        model = model_service.trained_model()
+        eng = model_service.engine()
     except FileNotFoundError:
         return None
-    neutral = g["location"] == "Neutral"
-    diff = model.rating(g["home_team"]) - model.rating(g["away_team"]) + (0 if neutral else model.home_advantage)
-    out = {
-        "home_win_prob": pred["home_win_prob"], "away_win_prob": pred["away_win_prob"],
-        "home_fair_odds": pred["home_fair_odds"], "away_fair_odds": pred["away_fair_odds"],
-        "home_spread": -_half(diff / ELO_PER_POINT),
-        "home_margin": diff / ELO_PER_POINT,
+    played = g["home_score"] not in ("", "NA")
+    lu = _lineup(g, eng, played)
+    h, a = lu["sides"]["home"], lu["sides"]["away"]
+    game = {
+        "season": int(g["season"]), "week": int(g["week"]), "home_team": g["home_team"], "away_team": g["away_team"],
+        "neutral": g["location"] == "Neutral", "home_qb": h["qb_id"], "away_qb": a["qb_id"],
+    }
+    pred = eng.predict(game, wx, home_qb=h["qb_id"] or "", away_qb=a["qb_id"] or "", reliability=reliability)
+    # An empty id means "replacement-level quarterback", which is what a team with nobody left gets.
+    out = {}
+    for side, pts_qb, pts_skill in (("home", pred.adjust.home_qb, pred.adjust.home_skill), ("away", pred.adjust.away_qb, pred.adjust.away_skill)):
+        s = lu["sides"][side]
+        _, who = eng.lineup.missing(eng.injuries["out"].get((game["season"], game["week"], s["team"]), []) if lu["known"] else [])
+        out[side] = {
+            "qb": _qb_name(eng, g, side, s["qb_id"]) or ("Unknown" if s["replaced"] else None),
+            "replaced": s["replaced"],
+            "listed_qb": _qb_name(eng, g, side, s["listed_id"]) if s["replaced"] else None,
+            "qb_points": round(pts_qb, 1), "skill_points": round(pts_skill, 1), "skill_out": who[:4],
+        }
+    return pred, {"report_posted": lu["posted"], **out}
+
+
+def _model(pred) -> dict:
+    p = pred.home_win_prob
+    return {
+        "home_win_prob": p, "away_win_prob": 1 - p,
+        "home_fair_odds": model_service.fair_american(p), "away_fair_odds": model_service.fair_american(1 - p),
+        "home_spread": -_half(pred.margin), "home_margin": pred.margin,
         "home_edge": None, "away_edge": None, "market_home_prob": None,
     }
+
+
+def _edge(model: dict, market: dict) -> None:
     if market["home_moneyline"] and market["away_moneyline"]:
         p_home, p_away = odds.remove_vig([market["home_moneyline"], market["away_moneyline"]])
-        out["market_home_prob"] = p_home
-        out["home_edge"] = pred["home_win_prob"] - p_home
-        out["away_edge"] = pred["away_win_prob"] - p_away
-    return out
+        model["market_home_prob"] = p_home
+        model["home_edge"] = model["home_win_prob"] - p_home
+        model["away_edge"] = model["away_win_prob"] - p_away
 
 
-def _total(g: dict, market: dict, wx: dict | None, reliability: float) -> dict | None:
+def _total(pred, market: dict) -> dict:
     """The model's total for a game, its fair line, and its chance of each side of the market line."""
-    try:
-        tm = model_service.totals_model()
-    except FileNotFoundError:
-        return None
-    neutral = g["location"] == "Neutral"
-    pred = tm.predict(g["home_team"], g["away_team"], wx, neutral)
-    weather_pts = pred["weather"] * reliability
-    projection = pred["total"] - pred["weather"] + weather_pts
     out = {
-        "projection": round(projection, 1), "fair_line": totals.fair_line(projection),
-        "home_points": round(pred["home_points"] - (pred["weather"] - weather_pts) / 2, 1),
-        "away_points": round(pred["away_points"] - (pred["weather"] - weather_pts) / 2, 1),
-        "weather": round(weather_pts, 1), "sd": round(pred["sd"], 1),
+        "projection": round(pred.total, 1), "fair_line": totals.fair_line(pred.total),
+        "home_points": round(pred.home_points, 1), "away_points": round(pred.away_points, 1),
+        "weather": round(pred.weather, 1), "sd": round(pred.sd, 1),
         "p_over": None, "p_under": None, "market_over_prob": None,
     }
     line = market["total"]
     if line is not None:
-        out["p_over"], out["p_under"] = totals.prob_over(line, projection, pred["sd"])
+        out["p_over"], out["p_under"] = totals.prob_over(line, pred.total, pred.sd)
         if market["over_odds"] and market["under_odds"]:
             out["market_over_prob"] = odds.remove_vig([market["over_odds"], market["under_odds"]])[0]
     return out
@@ -108,11 +146,22 @@ def game_summary(g: dict, wx: dict | None = None, reliability: float = 1.0, book
     """One game's lines and the model's view. `wx` is the forecast, when the caller has one; without it
     the total only knows whether the roof is closed."""
     market = _market(g)
+    market["source"] = "nflverse"
+    saved = lines_mod.market_for(g)  # lines saved by scripts/fetch_lines.py replace the nflverse numbers
+    if saved:
+        market.update({k: v for k, v in saved.items() if k in market and v is not None})
+        market["source"] = f"median of {saved['books']} sportsbooks, fetched {saved['fetched_at'].replace('T', ' ')}"
     # Numbers typed in from another sportsbook replace the file's, one at a time.
     market.update({k: v for k, v in (book or {}).items() if k in market and v is not None})
     if wx is None and g["roof"] in weather.INDOOR_ROOFS:
         wx = {"roof": g["roof"]}
     played = g["home_score"] not in ("", "NA")
+    predicted = _predict(g, wx, reliability)
+    model = total = lineup = None
+    if predicted:
+        pred, lineup = predicted
+        model, total = _model(pred), _total(pred, market)
+        _edge(model, market)
     summary = {
         "game_id": g["game_id"], "season": int(g["season"]), "week": int(g["week"]), "game_type": g["game_type"],
         "gameday": g["gameday"], "gametime": g["gametime"] or None, "away": g["away_team"], "home": g["home_team"],
@@ -120,7 +169,7 @@ def game_summary(g: dict, wx: dict | None = None, reliability: float = 1.0, book
         "played": played,
         "away_score": int(float(g["away_score"])) if played else None,
         "home_score": int(float(g["home_score"])) if played else None,
-        "market": market, "model": _model(g, market), "total": _total(g, market, wx, reliability),
+        "market": market, "model": model, "total": total, "lineup": lineup,
     }
     summary["edges"] = edges.game_edges(summary)
     return summary

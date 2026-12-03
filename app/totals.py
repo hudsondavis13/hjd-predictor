@@ -86,17 +86,19 @@ class TotalsModel:
         """Points added to the total by conditions (negative for wind, cold and rain)."""
         return sum(b * v for b, v in zip(self.beta, wx_vector(wx)))
 
-    def sides(self, home: str, away: str, neutral: bool = False) -> tuple[float, float]:
-        """Projected home and away points before weather."""
+    def sides(self, home: str, away: str, neutral: bool = False, extra: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float]:
+        """Projected home and away points before weather. `extra` is points each offense gains or loses
+        from who is playing (see lineup.py)."""
         half = self.league_total / 2.0
         edge = 0.0 if neutral else self.home_edge / 2.0
         return (
-            half + self.offense.get(home, 0.0) + self.defense.get(away, 0.0) + edge,
-            half + self.offense.get(away, 0.0) + self.defense.get(home, 0.0) - edge,
+            half + self.offense.get(home, 0.0) + self.defense.get(away, 0.0) + edge + extra[0],
+            half + self.offense.get(away, 0.0) + self.defense.get(home, 0.0) - edge + extra[1],
         )
 
-    def predict(self, home: str, away: str, wx: dict | None = None, neutral: bool = False) -> dict:
-        h, a = self.sides(home, away, neutral)
+    def predict(self, home: str, away: str, wx: dict | None = None, neutral: bool = False,
+                extra: tuple[float, float] = (0.0, 0.0)) -> dict:
+        h, a = self.sides(home, away, neutral, extra)
         adj = self.weather_effect(wx)
         return {
             "home_points": h + adj / 2.0, "away_points": a + adj / 2.0,
@@ -126,13 +128,13 @@ class TotalsModel:
         ys = [y for _, y in self._wx_rows]
         self.beta = ridge(xs, ys, self.ridge_lambda)
 
-    def update(self, game: dict, wx: dict | None = None) -> float:
+    def update(self, game: dict, wx: dict | None = None, extra: tuple[float, float] = (0.0, 0.0)) -> float:
         """Learn from a played game. Returns the miss: actual total minus the projection it had."""
         if self._season is not None and game["season"] != self._season:
             self.new_season()
         self._season = game["season"]
         home, away = game["home_team"], game["away_team"]
-        h, a = self.sides(home, away, game["neutral"])
+        h, a = self.sides(home, away, game["neutral"], extra)
         adj = self.weather_effect(wx)
         actual = game["home_score"] + game["away_score"]
         miss = actual - (h + a + adj)

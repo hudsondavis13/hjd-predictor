@@ -212,6 +212,8 @@ export interface PropsProjection {
   recent_games: PropsGame[];
   line?: number;
   p_over?: number;
+  p_over_model?: number;
+  blend?: { model_weight: number; projection: number; applied: boolean; check_news: boolean };
   p_under?: number;
   over_fair_odds?: number;
   under_fair_odds?: number;
@@ -307,6 +309,7 @@ export interface MarketLines {
   under_odds: number | null;
   home_moneyline: number | null;
   away_moneyline: number | null;
+  source?: string;
 }
 
 export interface ModelLines {
@@ -361,6 +364,21 @@ export interface EdgesResponse {
   edges: WeekEdge[];
 }
 
+export interface LineupSide {
+  qb: string | null;
+  replaced: boolean;
+  listed_qb: string | null;
+  qb_points: number;
+  skill_points: number;
+  skill_out: { player: string; position: string; yards: number }[];
+}
+
+export interface Lineup {
+  report_posted: boolean;
+  home: LineupSide;
+  away: LineupSide;
+}
+
 export interface SlateGame {
   game_id: string;
   season: number;
@@ -380,6 +398,7 @@ export interface SlateGame {
   model: ModelLines | null;
   total: TotalLines | null;
   edges: Edge[];
+  lineup: Lineup | null;
 }
 
 export interface Slate {
@@ -401,20 +420,63 @@ export interface BoardEntry {
   status: string | null;
   recent: number[];
   factors: { matchup: number; role: number; injuries: number; weather: number };
+  /** The median of the saved sportsbook lines for this prop, when scripts/fetch_lines.py has fetched them. */
+  book?: {
+    line: number;
+    over_odds: number | null;
+    under_odds: number | null;
+    books: number;
+    best_over?: { book: string; line: number; odds: number } | null;
+    best_under?: { book: string; line: number; odds: number } | null;
+    all?: { book: string; line: number; over: number; under: number | null }[];
+  } | null;
+  from_book?: boolean;
 }
 
 export interface KeyInjury {
   player: string;
   team: string;
   position: string;
-  status: "Out" | "Doubtful" | "Questionable";
+  status: "Out" | "IR" | "Doubtful" | "Questionable";
   market: PropsMarketKey;
   average: number;
 }
 
+export interface TouchdownEntry {
+  player: string;
+  team: string;
+  position: string;
+  /** Chance of at least one rushing or receiving touchdown. */
+  probability: number;
+  fair_odds: number;
+  /** Expected touchdowns per game from his recent history. */
+  rate: number;
+  recent: number[];
+  status: string | null;
+  from_book?: boolean;
+  book: {
+    odds: number | null;
+    books: number;
+    best: { book: string; odds: number };
+    all: { book: string; odds: number }[];
+    /** The chance the best price implies, sportsbook margin included. */
+    implied: number;
+    edge: number;
+  } | null;
+}
+
+export interface TouchdownBoard {
+  players: TouchdownEntry[];
+  no_projection: { player: string; reason: string }[];
+  has_prices: boolean;
+}
+
 export interface GameBoard {
   markets: Record<PropsMarketKey, BoardEntry[]>;
-  unavailable: { player: string; team: string; position: string; status: string }[];
+  touchdowns?: TouchdownBoard;
+  returning?: { player: string; team: string; position: string; missed: number }[];
+  no_projection?: { player: string; market: PropsMarketKey; line: number; reason: string }[];
+  unavailable: { player: string; team: string; position: string; status: string; detail?: string | null }[];
   injuries: KeyInjury[];
   report_posted: boolean;
   weather: WeatherBlock;

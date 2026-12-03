@@ -23,9 +23,10 @@ class EloModel:
     def rating(self, team: str) -> float:
         return self.ratings.get(team, self.initial_rating)
 
-    def predict_home_win(self, home: str, away: str, neutral: bool = False) -> float:
-        """Probability the home team wins, before the game is played."""
-        diff = self.rating(home) - self.rating(away)
+    def predict_home_win(self, home: str, away: str, neutral: bool = False, offset: float = 0.0) -> float:
+        """Probability the home team wins, before the game is played. `offset` is extra rating points for
+        the home side from things the ratings don't know, such as who is playing quarterback."""
+        diff = self.rating(home) - self.rating(away) + offset
         if not neutral:
             diff += self.home_advantage
         return 1.0 / (1.0 + 10.0 ** (-diff / 400.0))
@@ -41,9 +42,11 @@ class EloModel:
         home_score: int,
         away_score: int,
         neutral: bool = False,
+        offset: float = 0.0,
     ) -> None:
-        """Update both teams' ratings after a completed game."""
-        p_home = self.predict_home_win(home, away, neutral)
+        """Update both teams' ratings after a completed game. With an `offset`, the result is judged against
+        the expectation that included it, so a backup quarterback's loss costs the team's rating less."""
+        p_home = self.predict_home_win(home, away, neutral, offset)
         if home_score > away_score:
             actual = 1.0
         elif home_score < away_score:
@@ -55,7 +58,7 @@ class EloModel:
         if actual == 0.5:
             mult = 1.0
         else:
-            diff = self.rating(home) - self.rating(away) + (0 if neutral else self.home_advantage)
+            diff = self.rating(home) - self.rating(away) + offset + (0 if neutral else self.home_advantage)
             winner_diff = diff if actual == 1.0 else -diff
             mult = self._mov_multiplier(margin, winner_diff)
 

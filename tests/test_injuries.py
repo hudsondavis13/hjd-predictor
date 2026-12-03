@@ -104,3 +104,53 @@ def test_related_out_separates_qb_and_other_pass_catchers():
     qb2, _, pass2, _ = state.related_out("qb", "A", "QB", 2024, 5, inj)
     assert qb2 == 0.0 and pass2 > 0  # a quarterback is not helped by his own absence; receivers out matter to him
     assert state.related_out("wr1", "A", "WR", 2024, 6, inj)[0] == 0.0
+
+
+def test_a_backups_history_is_deflated_for_games_the_starter_missed():
+    rows, shares, inj = _lineup()
+    state, _ = props.replay(rows, "rushing_yards", eval_from=2014, snaps=shares, injuries=inj)
+    state0, _ = props.replay(rows, "rushing_yards", eval_from=2014, snaps=shares)
+    assert state.player_mean("pb", "RB") < state0.player_mean("pb", "RB")  # his hot games no longer count at face value
+    assert max(state.snap_pct["pb"][-60:]) < 0.9  # nor does the snap share earned while the starter was out
+
+
+def test_a_regular_who_simply_was_not_there_counts_as_absent_even_if_unreported():
+    state = props.MarketState(props.MARKETS["rushing_yards"])
+    state.snap_pct["pa"] = [0.7] * 5
+    state.team_of["pa"], state.pos_of["pa"] = "A", "RB"
+    state.players_by_team["A"].add("pa")
+    state.last_seen["pa"], state.clock = (2024, 4), 5
+    inj = {"status": {}, "out": {}, "posted": set()}
+    units, who = state.absence("pb", "A", "RB", 2024, 5, inj, played={"pb"})
+    assert units > 0 and who[0]["status"] == "Missed"
+    assert state.absence("pb", "A", "RB", 2024, 5, inj, played={"pb", "pa"})[0] == 0.0
+    state.last_seen["pa"] = (2023, 17)  # last played the previous season: could have left, so not counted
+    state.clock += 1  # a new week, so the earlier scan is not reused
+    assert state.absence("pb", "A", "RB", 2024, 5, inj, played={"pb"})[0] == 0.0
+
+
+def _roster(tmp_path):
+    head = "season,team,position,status,full_name,gsis_id,week,game_type\n"
+    rows = [f"2024,OAK,RB,RES,A Back,00-1,{w},REG" for w in (3, 4, 5, 6)] + [
+        "2024,OAK,RB,ACT,A Back,00-1,2,REG", "2024,OAK,WR,INA,B Wide,00-2,3,REG", "2024,OAK,WR,RES,C Wide,00-3,3,REG"]
+    (tmp_path / "roster_weekly_2024.csv").write_text(head + "\n".join(rows) + "\n")
+    return tmp_path
+
+
+def test_injured_reserve_players_come_from_the_weekly_roster(tmp_path):
+    inj = injuries.load_injuries(tmp_path / "none", rosters=_roster(tmp_path))
+    assert [g for g, _ in inj["out"][(2024, 3, "LV")]] == ["00-1", "00-3"]  # INA is a game-day scratch, not IR
+    assert inj["status"][(2024, 3, "00-1")] == "IR"
+    assert injuries.known(inj, 2024, 3) and not injuries.known(inj, 2024, 9)  # known without a posted report
+
+
+def test_ir_can_be_capped_to_a_players_first_weeks(tmp_path):
+    inj = injuries.load_injuries(tmp_path / "none", rosters=_roster(tmp_path), max_ir_weeks=2)
+    assert (2024, 4, "00-1") in inj["status"] and (2024, 5, "00-1") not in inj["status"]
+
+
+def test_a_report_status_beats_the_roster(tmp_path):
+    (tmp_path / "injuries_2024.csv").write_text("season,game_type,team,week,gsis_id,position,full_name,report_status\n2024,REG,OAK,3,00-1,RB,A Back,Doubtful\n")
+    inj = injuries.load_injuries(tmp_path, rosters=_roster(tmp_path))
+    assert inj["status"][(2024, 3, "00-1")] == "Doubtful"
+    assert [g for g, _ in inj["out"][(2024, 3, "LV")]].count("00-1") == 1

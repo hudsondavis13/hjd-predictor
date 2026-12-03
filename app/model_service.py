@@ -32,13 +32,15 @@ def trained_model() -> EloModel:
 
 
 @lru_cache(maxsize=1)
-def totals_model():
-    """The totals model run through every completed game, with its learned weather effect."""
-    from . import totals, weather
+def engine():
+    """The game engine (Elo, totals and lineup models) run through every completed game."""
+    from . import engine as game_engine, props_service, weather
 
     if not DEFAULT_PATH.exists():
         raise FileNotFoundError("NFL data not found. Run `python scripts/fetch_data.py` first.")
-    return totals.train(load_games(), weather.load_history(DEFAULT_PATH))
+    return game_engine.train(
+        load_games(), props_service.rows(), props_service.game_injury_history(), weather.load_history(DEFAULT_PATH)
+    )
 
 
 def fair_american(prob: float) -> int:

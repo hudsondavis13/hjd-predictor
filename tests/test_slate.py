@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import model_service, props, props_service, slate
-from app.elo import EloModel
+from app.engine import Engine
 from app.main import app
 from tests.test_props import make_rows
 
@@ -27,7 +27,8 @@ def schedule(monkeypatch):
         sched("2020_17_X_Y", 2020, 17, "2020-12-26", "X", "Y", spread="NA", home_moneyline="NA", away_moneyline="NA"),
     ]
     monkeypatch.setattr(slate, "_schedule", lambda: rows)
-    monkeypatch.setattr(model_service, "trained_model", lambda: EloModel())
+    eng = Engine()
+    monkeypatch.setattr(model_service, "engine", lambda: eng)
     return rows
 
 
@@ -110,7 +111,7 @@ def test_players_ruled_out_are_left_off_the_board(client, monkeypatch):
     monkeypatch.setattr(props_service, "injury_history", lambda: out)
     board = client.get("/games/2020_17_BUF_KC").json()["board"]
     assert board["markets"]["receiving_yards"] == []
-    assert board["unavailable"] == [{"player": "Test Player", "team": "BUF", "position": "WR", "status": "Out"}]
+    assert board["unavailable"] == [{"player": "Test Player", "team": "BUF", "position": "WR", "status": "Out", "detail": None}]
     assert board["report_posted"] is True
 
 
@@ -142,7 +143,7 @@ def test_summary_has_a_model_total_with_probabilities_against_the_market_line(sc
 
 def test_forecast_weather_moves_the_total_and_reliability_scales_it(schedule, monkeypatch):
     tm = totals_model_with_wind()
-    monkeypatch.setattr(model_service, "totals_model", lambda: tm)
+    monkeypatch.setattr(model_service, "engine", lambda: Engine(totals=tm))
     calm = slate.game_summary(schedule[1])["total"]["projection"]
     wx = {"roof": "outdoors", "temp": 50, "wind": 30, "precip": 0}
     full = slate.game_summary(schedule[1], wx, 1.0)["total"]
@@ -153,7 +154,7 @@ def test_forecast_weather_moves_the_total_and_reliability_scales_it(schedule, mo
 
 def test_a_dome_game_gets_the_roof_effect_without_a_forecast(schedule, monkeypatch):
     tm = totals_model_with_wind()
-    monkeypatch.setattr(model_service, "totals_model", lambda: tm)
+    monkeypatch.setattr(model_service, "engine", lambda: Engine(totals=tm))
     schedule[1]["roof"] = "dome"
     assert slate.game_summary(schedule[1])["total"]["weather"] == pytest.approx(tm.beta[3], abs=0.1)
 
@@ -207,3 +208,88 @@ def test_api_compare_recomputes_edges_from_a_books_prices(client):
 def test_api_compare_rejects_impossible_odds_and_unknown_games(client):
     assert client.get("/games/2020_17_BUF_KC/compare", params={"home_moneyline": 50}).status_code == 422
     assert client.get("/games/nope/compare").status_code == 404
+
+
+def test_a_regular_who_vanished_from_recent_games_is_presumed_out(monkeypatch):
+    # injured reserve drops players off the weekly report, so a long absence has to be inferred
+    def row(pid, wk):
+        return {"player_id": pid, "player_display_name": pid.upper(), "position": "WR", "season": 2020, "week": wk}
+
+    by_team = {"BUF": {"p1": [row("p1", 11), row("p1", 12)], "p2": [row(p, wk) for p, wk in [("p2", w) for w in range(11, 17)]]}}
+    monkeypatch.setattr(props_service, "_recent_by_team", lambda: (by_team, {}))
+    inj = {"status": {}, "out": {}, "posted": set()}
+    gone = props_service.presumed_out("BUF", 2020, 17, inj)
+    assert [g["player_id"] for g in gone] == ["p1"] and gone[0]["missed"] == 4
+    inj["posted"].add((2020, 17))
+    inj["status"][(2020, 17, "p1")] = "Questionable"  # practising: back on the board
+    assert props_service.presumed_out("BUF", 2020, 17, inj) == []
+
+
+def test_a_player_on_the_active_roster_with_no_designation_is_assumed_to_play(monkeypatch):
+    def row(pid, wk):
+        return {"player_id": pid, "player_display_name": pid.upper(), "position": "RB", "season": 2020, "week": wk}
+
+    by_team = {"BUF": {"p1": [row("p1", 11)], "p2": [row("p2", w) for w in range(11, 17)]}}
+    monkeypatch.setattr(props_service, "_recent_by_team", lambda: (by_team, {}))
+    inj = {"status": {}, "out": {}, "posted": set(), "active": {(2020, 17, "p1")}}
+    assert props_service.presumed_out("BUF", 2020, 17, inj) == []
+    back = props_service.returning("BUF", 2020, 17, inj)
+    assert [b["player_id"] for b in back] == ["p1"] and back[0]["missed"] == 5
+    inj["active"] = set()  # not on the roster file for the week: back to presumed out
+    assert [g["player_id"] for g in props_service.presumed_out("BUF", 2020, 17, inj)] == ["p1"]
+
+
+def test_player_tail_returns_a_players_latest_rows_in_order(monkeypatch):
+    data = [{"player_id": "q1", "week": w} for w in range(1, 7)] + [{"player_id": "q2", "week": 1}]
+    monkeypatch.setattr(props_service, "rows", lambda: data)
+    props_service._tail_cache.clear()
+    assert [r["week"] for r in props_service._player_tail("q1", 3)] == [4, 5, 6]
+    assert props_service._player_tail("nobody") == []
+
+
+def test_the_scheduled_starter_replaces_the_recent_leader_on_the_passing_board(client, schedule):
+    game = dict(schedule[1], home_qb_id="", away_qb_id="")
+    plain = client.get("/games/2020_17_BUF_KC").json()["board"]["markets"]["passing_yards"]
+    assert all(e["player"] != "Ghost" for e in plain)
+    from app.props_service import game_board
+    board = game_board(dict(game, home_qb_id="nobody-with-history"))
+    assert board["markets"]["passing_yards"] == [] or all(e["team"] != "KC" for e in board["markets"]["passing_yards"])
+
+
+def test_players_a_sportsbook_lists_get_a_projection_even_outside_the_top_few(client, monkeypatch):
+    from app import lines
+
+    # Test Player is the board's only receiver; ask for a line on someone else with the same history
+    saved = {("test player", "receiving_yards"): {"name": "Test Player", "line": 40.5, "over_odds": -110, "under_odds": -110, "books": 3},
+             ("ghost nobody", "receiving_yards"): {"name": "Ghost Nobody", "line": 22.5, "over_odds": -110, "under_odds": -110, "books": 3}}
+    monkeypatch.setattr(lines, "props_for", lambda game, directory=None: saved)
+    board = client.get("/games/2020_17_BUF_KC").json()["board"]
+    assert any(e["player"] == "Test Player" and e["book"]["line"] == 40.5 for e in board["markets"]["receiving_yards"])
+    assert board["no_projection"] == [{"player": "Ghost Nobody", "market": "receiving_yards", "line": 22.5,
+                                       "reason": "not found in the stats data (a rookie or a new signing)"}]
+
+
+def test_board_has_touchdown_chances_for_every_game(client):
+    td = client.get("/games/2020_17_BUF_KC").json()["board"]["touchdowns"]
+    assert td["players"] and td["has_prices"] is False
+    p = td["players"][0]
+    assert 0 < p["probability"] < 1 and p["book"] is None and p["team"] == "BUF"
+    assert p["fair_odds"] > 0 or p["fair_odds"] < 0
+
+
+def test_touchdown_board_shows_the_book_price_and_edge(client, monkeypatch):
+    saved = {"test player": {"name": "Test Player", "odds": 150, "books": 2, "best": {"book": "B", "odds": 160},
+                             "all": [{"book": "B", "odds": 160}, {"book": "A", "odds": 140}]},
+             "nobody here": {"name": "Nobody Here", "odds": 400, "books": 1, "best": {"book": "A", "odds": 400}, "all": []}}
+    monkeypatch.setattr(props_service.lines_mod, "td_for", lambda game: saved)
+    td = client.get("/games/2020_17_BUF_KC").json()["board"]["touchdowns"]
+    p = td["players"][0]
+    assert p["book"]["best"]["odds"] == 160 and abs(p["book"]["implied"] - 100 / 260) < 1e-9
+    assert abs(p["book"]["edge"] - (p["probability"] - 100 / 260)) < 1e-9
+    assert td["no_projection"] == [{"player": "Nobody Here", "reason": "not found in the stats data (a rookie or a new signing)"}]
+
+
+def test_players_ruled_out_are_left_off_the_touchdown_board(client, monkeypatch):
+    out = {"status": {(2020, 17, "p1"): "Out"}, "out": {}, "posted": {(2020, 17)}}
+    monkeypatch.setattr(props_service, "injury_history", lambda: out)
+    assert client.get("/games/2020_17_BUF_KC").json()["board"]["touchdowns"]["players"] == []

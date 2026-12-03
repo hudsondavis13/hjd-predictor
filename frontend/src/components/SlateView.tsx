@@ -147,9 +147,10 @@ export function SlateView() {
             </div>
           ))}
           <p className="bk-foot">
-            Market lines come from the nflverse schedule file. Model win chances are Elo ratings built from scores
-            alone, and the model total comes from each team’s scoring, so neither knows about injuries. The slate total
-            ignores weather; open a game for the forecast-adjusted number. “Leans” means the model’s win chance is at least 2
+            Market lines come from the nflverse schedule file. Model win chances are Elo ratings and the model
+            total comes from each team’s scoring, both adjusted for the starting quarterbacks and the running backs,
+            receivers and tight ends on the injury report (not linemen or defenders). The slate total ignores weather;
+            open a game for the forecast-adjusted number. “Leans” means the model’s win chance is at least 2
             points above the market’s after removing the vig.
           </p>
         </>

@@ -45,8 +45,9 @@ EFF_SCALE = 0.1  # EPA per play that counts as one unit in the regression
 EFF_RIDGE = 300.0
 EFF_CLIP = (0.7, 1.4)
 N_TEAM_FEATURES = 2  # own offense, opposing defense
-N_FEATURES = 10  # plus wind, cold, rain, snap trend, teammates out, own status, QB out, pass catchers out
+N_FEATURES = 12  # plus wind, cold, rain, snap trend, teammates out, own status, QB out, pass catchers out, and two role interactions
 F_WIND, F_COLD, F_WET, F_SNAP, F_ABSENT, F_STATUS, F_QB, F_PASS = 2, 3, 4, 5, 6, 7, 8, 9  # positions in the feature vector
+F_PASS_ROLE, F_ABSENT_ROLE = 10, 11  # teammates out times his own usual role: bigger roles absorb more of what is missing
 QB_CLIP = 1.5  # a starting quarterback's whole usual share is about one unit
 PASS_CLIP = 3.0
 PASS_POSITIONS = frozenset({"WR", "TE", "RB"})
@@ -57,6 +58,14 @@ SNAP_MIN = 3  # games with snap data before the trend is used
 SNAP_SCALE = 0.25  # a 25-point swing in snap share counts as one unit in the regression
 SNAP_CLIP = 2.0
 SNAP_DEADBAND = 0.05  # swings smaller than 5 points of snap share are noise (garbage time, one-play injuries)
+MODEL_WEIGHT = 0.35  # weight on the model when a sportsbook line is known; the book has the news, the model has the numbers
+LOW_CONFIDENCE_WEIGHT = 0.2  # ... when a role or injury adjustment moved the projection by a quarter or more
+BIG_GAP = 0.35  # ... and when the model's median is this far from the line, which usually means news the model lacks
+BIG_GAP_WEIGHT = 0.1
+ABSENT_HISTORY = 0.4  # a backup's games with the starter out run about this much hotter per unit of absence
+INFER_MIN_SHARE = 0.3  # a teammate with this usual snap share who is missing from a game counts as out
+PARTIAL_BELOW = 0.5  # a regular who played under this share of his usual snaps left early or was limited
+INFER_RECENT = 4  # ... if he played for the team within this many weeks, same season
 ADVERSE_WIND = 15.0  # mph
 ADVERSE_TEMP = 32.0  # F
 WIND_BANDS = [("Calm, under 10 mph", 0, 10), ("Breezy, 10 to 15", 10, 15), ("Windy, 15 to 20", 15, 20), ("Very windy, 20+", 20, 1e9)]
@@ -77,17 +86,32 @@ class MarketSpec:
     weather: bool = True  # False where weather did not improve the backtest (rushing yards)
     snaps: bool = True  # False where snap share did not improve the backtest
     injuries: bool = True  # False where injury inputs did not improve the backtest
+    role_split: bool = True  # False where giving bigger roles a bigger share of what is missing did not help
+    absent_history: float = ABSENT_HISTORY  # how much hotter a fill-in's games run per unit of absence; 0 where cleaning did not help
 
 
 MARKETS: dict[str, MarketSpec] = {
     m.name: m
     for m in [
-        MarketSpec("passing_yards", "Passing yards", "passing_yards", frozenset({"QB"}), "attempts", 1, 150.0),
-        MarketSpec("rushing_yards", "Rushing yards", "rushing_yards", frozenset({"RB", "QB"}), "carries", 1, 30.0, "run", False),
+        MarketSpec("passing_yards", "Passing yards", "passing_yards", frozenset({"QB"}), "attempts", 1, 150.0, role_split=False, absent_history=0.0),
+        MarketSpec("rushing_yards", "Rushing yards", "rushing_yards", frozenset({"RB", "QB"}), "carries", 1, 30.0, "run", False, role_split=False),
         MarketSpec("receiving_yards", "Receiving yards", "receiving_yards", frozenset({"WR", "TE", "RB"}), "targets", 1, 25.0),
-        MarketSpec("receptions", "Receptions", "receptions", frozenset({"WR", "TE", "RB"}), "targets", 1, 2.5),
+        MarketSpec("receptions", "Receptions", "receptions", frozenset({"WR", "TE", "RB"}), "targets", 1, 2.5, absent_history=0.0),
     ]
 }
+
+# Markets that are modeled with the same machinery but are not over/under yardage props (they have their own
+# probability and board section), so they stay out of MARKETS and the pages built on it.
+EXTRA_MARKETS: dict[str, MarketSpec] = {
+    "touchdowns": MarketSpec(
+        "touchdowns", "Anytime touchdown", "tds", frozenset({"QB", "RB", "WR", "TE"}), "touches", 1, 0.0,
+        "pass", weather=False, role_split=True, absent_history=0.0,
+    ),
+}
+
+
+def market_spec(name: str) -> MarketSpec:
+    return MARKETS[name] if name in MARKETS else EXTRA_MARKETS[name]
 
 
 # ---------------------------------------------------------------- data
@@ -99,6 +123,7 @@ def load_player_games(directory: Path | str = PLAYER_DIR) -> list[dict]:
         "player_id", "player_display_name", "position", "season", "week", "season_type", "team",
         "opponent_team", "attempts", "carries", "targets", "passing_yards", "rushing_yards",
         "receiving_yards", "receptions", "rushing_epa", "passing_epa", "sacks_suffered", "game_id",
+        "rushing_tds", "receiving_tds",
     }
     rows: list[dict] = []
     for path in sorted(Path(directory).glob("*.csv")):
@@ -114,9 +139,11 @@ def load_player_games(directory: Path | str = PLAYER_DIR) -> list[dict]:
                 rec = {c: r[i] for c, i in idx.items()}
                 for c in (
                     "attempts", "carries", "targets", "passing_yards", "rushing_yards", "receiving_yards",
-                    "receptions", "rushing_epa", "passing_epa", "sacks_suffered",
+                    "receptions", "rushing_epa", "passing_epa", "sacks_suffered", "rushing_tds", "receiving_tds",
                 ):
                     rec[c] = float(rec[c]) if rec[c] not in ("", "NA") else 0.0
+                rec["tds"] = rec["rushing_tds"] + rec["receiving_tds"]  # an anytime-touchdown prop counts both
+                rec["touches"] = rec["carries"] + rec["targets"]
                 rec["season"] = int(rec["season"])
                 rec["week"] = int(rec["week"])
                 rec["team"] = TEAM_ALIASES.get(rec["team"], rec["team"])
@@ -271,6 +298,12 @@ class MarketState:
     snap_pct: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))  # offensive snap share per game
     team_of: dict[str, str] = field(default_factory=dict)  # latest team and position per player
     pos_of: dict[str, str] = field(default_factory=dict)
+    name_of: dict[str, str] = field(default_factory=dict)
+    last_seen: dict[str, tuple[int, int]] = field(default_factory=dict)  # (season, week index) he last played
+    clock: int = 0  # weeks replayed so far
+    players_by_team: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    _missing_cache: dict = field(default_factory=dict, repr=False)
+    missing_last: dict[str, list[dict]] = field(default_factory=dict)  # per team, regulars who missed its latest game
     # ridge regression of (actual / projection - 1) on [own offense, opposing defense, wind, cold, rain, snap trend]
     xtx: list[list[float]] = field(default_factory=lambda: [[0.0] * N_FEATURES for _ in range(N_FEATURES)])
     xty: list[float] = field(default_factory=lambda: [0.0] * N_FEATURES)
@@ -322,20 +355,80 @@ class MarketState:
         return num / den
 
     def absence(
-        self, player_id: str, team: str, position: str, season: int, week: int, injuries: dict | None
+        self, player_id: str, team: str, position: str, season: int, week: int, injuries: dict | None,
+        played: set[str] | None = None, shares: dict[str, float] | None = None,
     ) -> tuple[float, list[dict]]:
-        """Teammates at his position listed Out or Doubtful, as (units of missing usual snap share, who)."""
-        if not injuries:
-            return 0.0, []
-        total, who = 0.0, []
-        for gsis, name in injuries["out"].get((season, week, team), []):
-            if gsis == player_id or self.team_of.get(gsis) != team or self.pos_of.get(gsis) != position:
-                continue
-            share = self.usual_share(gsis)
-            if share:
+        """Teammates at his position who are out: (units of missing usual snap share, who).
+
+        Listed Out or Doubtful counts. When `played` (everyone who appeared for his team that game) is
+        given, a regular who simply wasn't there counts too, which catches absences the report missed.
+        """
+        total, who, seen = 0.0, [], set()
+        if injuries:
+            for gsis, name in injuries["out"].get((season, week, team), []):
+                if gsis == player_id or self.team_of.get(gsis) != team or self.pos_of.get(gsis) != position:
+                    continue
+                share = self.usual_share(gsis)
+                if share:
+                    seen.add(gsis)
+                    total += share
+                    who.append({"name": name, "usual_snap_share": share, "status": injuries["status"].get((season, week, gsis))})
+        if played is not None and injuries:  # inference rides on having injury data at all
+            for gsis in self.regulars_missing(team, position, season, played):
+                if gsis == player_id or gsis in seen:
+                    continue
+                share = self.usual_share(gsis)
                 total += share
-                who.append({"name": name, "usual_snap_share": share, "status": injuries["status"].get((season, week, gsis))})
+                who.append({"name": self.name_of.get(gsis, gsis), "usual_snap_share": share, "status": "Missed"})
+            if shares:  # a regular who started but left early or was limited: the snaps he lost went to someone else
+                for gsis, lost in self.partial_games(team, season, played, shares):
+                    if gsis == player_id or gsis in seen or self.pos_of.get(gsis) != position or any(w["name"] == self.name_of.get(gsis) for w in who):
+                        continue
+                    total += lost
+                    who.append({"name": self.name_of.get(gsis, gsis), "usual_snap_share": lost, "status": "Left early"})
         return min(total / ABSENT_SCALE, ABSENT_CLIP), who
+
+    def partial_games(self, team: str, season: int, played: set[str], shares: dict[str, float]) -> list[tuple[str, float]]:
+        """Regulars who played well under their usual snap share in this game, with the share they lost."""
+        key = ("partial", team, season, self.clock, len(played))
+        cached = self._missing_cache.get(key)
+        if cached is None:
+            cached = []
+            for gsis in self.players_by_team.get(team, ()):
+                if gsis not in played or gsis not in shares:
+                    continue
+                usual = self.usual_share(gsis)
+                if usual and usual >= INFER_MIN_SHARE and shares[gsis] < PARTIAL_BELOW * usual:
+                    cached.append((gsis, usual - shares[gsis]))
+            self._missing_cache[key] = cached
+        return cached
+
+    def regulars_missing(self, team: str, position: str | None, season: int, played: set[str]) -> list[str]:
+        """Players with a real role who played for `team` lately but are not in `played`.
+
+        The scan is per team and week, so it is computed once and filtered by position after."""
+        key = (team, season, self.clock, len(played))
+        cached = self._missing_cache.get(key)
+        if cached is None:
+            cached = []
+            for gsis in self.players_by_team.get(team, ()):
+                if gsis in played:
+                    continue
+                seen = self.last_seen.get(gsis)
+                if not seen or seen[0] != season or self.clock - seen[1] > INFER_RECENT:
+                    continue
+                share = self.usual_share(gsis)
+                if share and share >= INFER_MIN_SHARE:
+                    cached.append(gsis)
+            if len(self._missing_cache) > 200:
+                self._missing_cache.clear()
+            self._missing_cache[key] = cached
+        return [g for g in cached if position is None or self.pos_of.get(g) == position]
+
+    def role(self, player_id: str) -> float:
+        """His usual snap share against a typical starter's, from -1 (a bit player) to +1 (an every-down player)."""
+        share = self.usual_share(player_id)
+        return 0.0 if share is None else min(max(share / 0.5 - 1.0, -1.0), 1.0)
 
     def related_out(
         self, player_id: str, team: str, position: str, season: int, week: int, injuries: dict | None
@@ -369,14 +462,14 @@ class MarketState:
 
     def features(
         self, team: str, defense: str | None, wx: dict | None = None, trend: float = 0.0,
-        absent: float = 0.0, status: float = 0.0, qb: float = 0.0, passout: float = 0.0,
+        absent: float = 0.0, status: float = 0.0, qb: float = 0.0, passout: float = 0.0, role: float = 0.0,
     ) -> tuple[float, ...]:
         kind = self.spec.kind
         own = self.efficiency.rating(team, "off", kind) / EFF_SCALE
         # a defense that allows more EPA per play is a better matchup, so the sign is already "good for us"
         against = self.efficiency.rating(defense, "def", kind) / EFF_SCALE if defense else 0.0
         wind, cold, wet = wx_features(wx)
-        return own, against, wind, cold, wet, trend, absent, status, qb, passout
+        return own, against, wind, cold, wet, trend, absent, status, qb, passout, passout * role, absent * role
 
     def active(
         self, weather: bool | None = None, snaps: bool | None = None, injuries: bool | None = None
@@ -390,7 +483,7 @@ class MarketState:
         if use_snaps:
             idx.append(F_SNAP)
         if self.spec.injuries if injuries is None else injuries:
-            idx += [F_ABSENT, F_STATUS, F_QB, F_PASS]
+            idx += [F_ABSENT, F_STATUS, F_QB, F_PASS] + ([F_PASS_ROLE, F_ABSENT_ROLE] if self.spec.role_split else [])
         return tuple(idx)
 
     def efficiency_betas(self, which: int | tuple[int, ...] = N_TEAM_FEATURES) -> tuple[float, ...]:
@@ -415,10 +508,10 @@ class MarketState:
     def efficiency_factor(
         self, team: str, defense: str | None, wx: dict | None = None, weather: bool | None = None,
         snaps: bool | None = None, trend: float = 0.0, injuries: bool | None = None, absent: float = 0.0,
-        status: float = 0.0, qb: float = 0.0, passout: float = 0.0,
+        status: float = 0.0, qb: float = 0.0, passout: float = 0.0, role: float = 0.0,
     ) -> float:
         """Multiplier on the projection. Weather and snaps count only where the market uses them, unless overridden."""
-        x = self.features(team, defense, wx, trend, absent, status, qb, passout)
+        x = self.features(team, defense, wx, trend, absent, status, qb, passout, role)
         idx = self.active(weather, snaps, injuries)
         b = self.efficiency_betas(idx)
         factor = 1.0 + sum(bi * x[i] for bi, i in zip(b, idx))
@@ -512,14 +605,25 @@ def replay(
 
     Returns the final state (for live projections) and one record per scored player-game.
     """
-    spec = MARKETS[market]
+    spec = market_spec(market)
     state = MarketState(spec, use_opponent=True)  # tracks every variant; only "model" drives p_over
     last5: dict[str, list[float]] = defaultdict(list)
     by_season: dict[tuple[str, int], list[float]] = defaultdict(list)
     out: list[dict] = []
+    snaps_by_game: dict[str, set[str]] = defaultdict(set)
+    for gid, pid2 in snaps or ():
+        snaps_by_game[gid].add(pid2)
 
     for week in _weeks(rows):
         pending = []
+        played: dict[str, set[str]] = defaultdict(set)
+        shares_of: dict[str, dict[str, float]] = defaultdict(dict)
+        for r in week:
+            played[r["team"]].add(r["player_id"])
+            if snaps:  # snap counts show who played even with no stats
+                played[r["team"]] |= snaps_by_game.get(r.get("game_id"), set())
+                for pid2 in snaps_by_game.get(r.get("game_id"), ()):
+                    shares_of[r["team"]][pid2] = snaps[(r.get("game_id"), pid2)]
         for r in week:
             if not _appeared(spec, r):
                 continue
@@ -535,10 +639,12 @@ def replay(
             )
             wx = weather.get(r.get("game_id")) if weather else None
             trend = state.snap_trend(pid) if snaps else 0.0
+            # before the game only the report is known; who actually played is used afterwards, to clean his history
             absent, who = state.absence(pid, r["team"], r["position"], r["season"], r["week"], injuries)
             status = 1.0 if injuries and injuries["status"].get((r["season"], r["week"], pid)) in ("Questionable", "Doubtful") else 0.0
             qb_out, _, pass_out, _ = state.related_out(pid, r["team"], r["position"], r["season"], r["week"], injuries)
-            x = state.features(r["team"], r["opponent_team"], wx, trend, absent, status, qb_out, pass_out) if eligible else None
+            role = state.role(pid) if snaps else 0.0
+            x = state.features(r["team"], r["opponent_team"], wx, trend, absent, status, qb_out, pass_out, role) if eligible else None
             if eligible and r["season"] >= eval_from:
                 mu_opp, mu_base = proj  # mu_base: player history only, mu_opp: opponent-ratio ablation
                 naive = sum(recent) / len(recent)
@@ -546,7 +652,7 @@ def replay(
                 season_avg = sum(this_season) / len(this_season) if this_season else naive
                 line = _pseudo_line(last5[pid][-8:])
                 cv2 = state.cv2
-                inj = {"absent": absent, "status": status, "qb": qb_out, "passout": pass_out}
+                inj = {"absent": absent, "status": status, "qb": qb_out, "passout": pass_out, "role": role}
                 mu_team = mu_base * state.efficiency_factor(r["team"], r["opponent_team"], wx, weather=False, trend=trend, **inj)
                 mu_nosnap = mu_base * state.efficiency_factor(r["team"], r["opponent_team"], wx, snaps=False, **inj)
                 mu_noinj = mu_base * state.efficiency_factor(r["team"], r["opponent_team"], wx, trend=trend, injuries=False)
@@ -570,6 +676,7 @@ def replay(
                         "p_over": prob_over(line, mu, cv2), "p_over_no_snap": prob_over(line, mu_nosnap, cv2), "p_over_no_injury": prob_over(line, mu_noinj, cv2), "p_over_team": prob_over(line, mu_team, cv2),
                         "p_over_base": prob_over(line, mu_base, cv2),
                         "went_over": value > line,
+                        "p_any": 1.0 - math.exp(-mu), "p_any_base": 1.0 - math.exp(-mu_base), "went_any": value >= 1,
                     }
                 )
                 state.score_cv2(mu, value)
@@ -581,16 +688,36 @@ def replay(
                 clean = value
                 if spec.weather and weather:
                     clean = value / state.weather_only_factor(weather.get(r.get("game_id")))
+                if spec.injuries:  # a backup's numbers while the starter was out are not his normal
+                    units, _ = state.absence(r["player_id"], r["team"], r["position"], r["season"], r["week"], injuries, played[r["team"]], shares_of[r["team"]])
+                    clean /= 1.0 + spec.absent_history * units
                 state.learn(r, clean, base)
                 last5[r["player_id"]].append(value)
                 by_season[(r["player_id"], r["season"])].append(value)
+        units_by_row = {}
+        if snaps:
+            for r in week:
+                units_by_row[id(r)] = state.absence(r["player_id"], r["team"], r["position"], r["season"], r["week"], injuries, played[r["team"]], shares_of[r["team"]])[0] if spec.injuries else 0.0
+        state.clock += 1
         for r in week:  # who is on which team, and how much each player plays, for every position
+            old_team = state.team_of.get(r["player_id"])
+            if old_team and old_team != r["team"]:
+                state.players_by_team[old_team].discard(r["player_id"])
+            state.players_by_team[r["team"]].add(r["player_id"])
             state.team_of[r["player_id"]] = r["team"]
             state.pos_of[r["player_id"]] = r["position"]
+            state.name_of[r["player_id"]] = r["player_display_name"]
+            state.last_seen[r["player_id"]] = (r["season"], state.clock)
             if snaps:
                 share = snaps.get((r.get("game_id"), r["player_id"]))
-                if share is not None:
-                    state.snap_pct[r["player_id"]].append(share)
+                if share is not None:  # a share earned while the starter was out says little about his usual role
+                    state.snap_pct[r["player_id"]].append(share / (1.0 + spec.absent_history * units_by_row[id(r)]))
+        state.missing_last = {}
+        for team, ids in played.items():
+            miss = []
+            for gsis in state.regulars_missing(team, None, week[0]["season"], ids):
+                miss.append({"name": state.name_of.get(gsis, gsis), "position": state.pos_of.get(gsis), "usual_snap_share": state.usual_share(gsis)})
+            state.missing_last[team] = miss
         state.efficiency.update_week(week)
     return state, out
 
@@ -784,9 +911,28 @@ def forecast_reliability(lead_days: float | None) -> float:
     return max(0.5, 1.0 - 0.125 * (lead_days - 1))
 
 
+def blend_weight(out: dict, line: float | None = None) -> float:
+    """How much of the model to keep when a sportsbook line is known. Less where a role or injury adjustment
+    did a lot of the work, and least where the model and the book are far apart, because that is where the
+    model is most likely to be missing news."""
+    if line and out.get("median") and abs(out["median"] / line - 1.0) >= BIG_GAP:
+        return BIG_GAP_WEIGHT
+    moved = max(abs(out.get("injury_factor", 1.0) - 1.0), abs(out.get("snap_factor", 1.0) - 1.0))
+    return LOW_CONFIDENCE_WEIGHT if moved >= 0.25 else MODEL_WEIGHT
+
+
+def blend_mean(mean: float, line: float, cv2: float, weight: float) -> float:
+    """A projection pulled toward the sportsbook's line. A posted line is about the middle of the distribution
+    (its median), so it is turned into a mean the same way the model's own median relates to its mean."""
+    median = gamma_median(mean, cv2)
+    book_mean = line * (mean / median) if median > 0 else mean
+    return weight * mean + (1.0 - weight) * book_mean
+
+
 def project_player(
     state: MarketState, row: dict, defense: str | None, line: float | None = None, wx: dict | None = None,
     injuries: dict | None = None, game: tuple[int, int] | None = None, lead_days: float | None = None,
+    named_starter: bool = False,
 ) -> dict | None:
     """Projection for a player's next game from a trained state; `row` is any of their rows."""
     proj = state.project(row["player_id"], row["position"], defense)
@@ -795,6 +941,8 @@ def project_player(
     with_opp, base = proj
     # The same model with calm weather, so the weather effect is exactly the wind, cold and rain terms.
     trend = state.snap_trend(row["player_id"])
+    if named_starter:  # the schedule says he starts, so a recent drop in snaps (he was the backup) says nothing about this week
+        trend = max(trend, 0.0)
     # Injury report for the upcoming game: his own status, and which teammates at his position are out.
     absent, who, own_status = 0.0, [], None
     qb_out, qb_who, pass_out, pass_who = 0.0, [], 0.0, []
@@ -805,7 +953,7 @@ def project_player(
         )
         own_status = injuries["status"].get((game[0], game[1], row["player_id"]))
     status = 1.0 if own_status in ("Questionable", "Doubtful") else 0.0
-    inj = {"absent": absent, "status": status, "qb": qb_out, "passout": pass_out}
+    inj = {"absent": absent, "status": status, "qb": qb_out, "passout": pass_out, "role": state.role(row["player_id"])}
     factor_snap = state.efficiency_factor(row["team"], defense, None, trend=trend)
     factor_team = state.efficiency_factor(row["team"], defense, None, trend=trend, **inj)
     factor = state.efficiency_factor(row["team"], defense, wx, trend=trend, **inj)
@@ -851,7 +999,12 @@ def project_player(
     }
     if line is not None:
         out["line"] = line
-        out["p_over"] = prob_over(line, mean, state.cv2)
+        model_p_over = prob_over(line, mean, state.cv2)
+        w = blend_weight(out, line)
+        blended = blend_mean(mean, line, state.cv2, w)
+        out["p_over_model"] = model_p_over
+        out["blend"] = {"model_weight": w, "projection": blended, "applied": True, "check_news": w == BIG_GAP_WEIGHT}
+        out["p_over"] = prob_over(line, blended, state.cv2)
         out["p_under"] = 1 - out["p_over"]
         out["over_fair_odds"] = fair_american(out["p_over"])
         out["under_fair_odds"] = fair_american(out["p_under"])

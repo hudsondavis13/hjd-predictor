@@ -17,6 +17,7 @@ def make_rows(values_by_week, player="p1", position="WR", opponent="KC"):
                 "opponent_team": opponent, "attempts": 0.0, "carries": 0.0, "targets": 5.0,
                 "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": float(v), "receptions": 3.0,
                 "rushing_epa": 0.0, "passing_epa": 0.0, "sacks_suffered": 0.0,
+                "touches": 5.0, "tds": 1.0 if i % 3 == 0 else 0.0,
             }
         )
     return rows

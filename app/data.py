@@ -54,6 +54,9 @@ def load_games(path: Path | str = DEFAULT_PATH, include_playoffs: bool = True) -
                     "away_moneyline": away_ml,
                     "market_home_prob": market_home,
                     "total_line": _num(row["total_line"]),
+                    "spread_line": _num(row["spread_line"]),  # positive when the home team is favored
+                    "home_qb": row["home_qb_id"] or None,
+                    "away_qb": row["away_qb_id"] or None,
                 }
             )
     return games

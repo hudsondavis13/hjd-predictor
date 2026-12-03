@@ -43,6 +43,8 @@ What this says, plainly:
 
 Derived values (profit, CLV, edge) are computed from stored facts rather than stored themselves, so they can never drift out of sync.
 
+**Lineups** (`app/lineup.py`, `app/engine.py`): the game engine runs Elo, the totals model and a lineup model together. The lineup model rates each quarterback by his EPA per play (shrunk toward replacement level until he has a few hundred plays) and turns it into points for his team's offense; it also takes points off for running backs, receivers and tight ends listed Out or Doubtful, weighted by their recent yards, with the size learned from earlier seasons. If the listed starting quarterback is ruled out, the team's most-used other quarterback is assumed. Both Elo and the total learn from results against expectations that include these adjustments. `python scripts/run_lineup_backtest.py` compares the engine with and without them: on 2020 onward the win-probability log loss drops from 0.6351 to 0.6246 against the closing moneyline's 0.6078, and the total's average miss from 10.67 to 10.52 points against the closing total's 10.33. Betting the model's side of the spread still does not make money. Linemen, defenders and kickers are not covered.
+
 **Edges** (`app/edges.py`, `#edges`): for each game the model's favorite side of the spread, moneyline and total is compared with the sportsbook's no-vig probability, and the week's biggest disagreements are ranked on the Edges tab and under each game's lines. `python scripts/run_edges_backtest.py` tests whether betting those picks since 2012 made money: it did not (about break-even on spreads, a small loss on moneylines), so the page presents them as disagreements to investigate, not as bets. Props aren't included because the data has no sportsbook prop lines.
 
 **Your own sportsbook numbers:** on a game page, "Enter your sportsbook's numbers" takes a spread, moneyline and total with their odds and recomputes the disagreements against them (`/games/{id}/compare`). On the props board, each player has boxes for the book's line and its over and under odds, which give the model's chance against the book's no-vig chance and the edge. Entries are saved in the browser. One book at a time.
@@ -153,6 +155,8 @@ app/
   snaps.py          snap shares joined to player stats
   injuries.py       weekly injury reports
   weather.py        historical conditions, rain archive helpers, Open-Meteo forecast client
+  engine.py         Elo + totals + lineup models run together
+  lineup.py         quarterback and skill-player adjustments
   edges.py          model-vs-book disagreements by market
   totals.py         game totals: scoring ratings, weather effect, backtest
   slate.py          weekly schedule, market vs model lines per game
@@ -165,8 +169,8 @@ app/
   models.py         SQLAlchemy Bet model
   schemas.py        Pydantic request/response models
   main.py           FastAPI routes
-scripts/            fetch_data, fetch_snap_counts, fetch_injuries, fetch_weather_history, run_backtest, run_props_backtest, run_totals_backtest, run_edges_backtest, weather_robustness, seed_demo
-tests/              edges, totals, slate, odds, elo, backtest, props, weather, snaps, injuries, model service, stats, API
+scripts/            fetch_data, fetch_snap_counts, fetch_injuries, fetch_weather_history, run_backtest, run_props_backtest, run_totals_backtest, run_edges_backtest, run_lineup_backtest, weather_robustness, seed_demo
+tests/              lineup, edges, totals, slate, odds, elo, backtest, props, weather, snaps, injuries, model service, stats, API
 frontend/
   src/api.ts        typed API client
   src/lib/          formatting, stats helpers (with tests), hooks
@@ -198,3 +202,57 @@ docs/               dashboard screenshots
 - [x] Injury report inputs (own status, teammates out)
 - [ ] Report the rain result once the history has been downloaded and backtested
 - [ ] Spread model with cover-probability calibration
+
+## Backup inflation and injured reserve (v1.13)
+
+- **A backup's hot games no longer count at face value.** When a regular at his position was out (listed Out or Doubtful, or simply missing from the game), the backup's yards and snap share from that game are divided by `1 + 0.4 × units of absence` before they enter his history. That stops a fill-in's three big games from reading as his normal level. Measured honestly (the only inputs for the game being predicted are those known before kickoff; who actually played is used only to clean history afterwards), on 2015+ the average miss went from 26.10 to 25.89 on rushing yards and from 24.88 to 24.64 on receiving yards. It made passing yards (63.4 to 65.8) and receptions (1.746 to 1.752) worse, so those two markets leave history uncleaned. A game where a regular played under half his usual snaps (left early, limited) counts as a partial absence, so in-game injuries are covered for rushing and receiving.
+- **Absences the report misses are inferred.** A player with at least 30% of his team's usual snaps at his position who played within the last 4 weeks but is not in the game counts as absent. This only runs when injury data is loaded.
+- **Players presumed out.** Injured-reserve players drop off the weekly report, so a regular who has missed his team's last 2 or more games and is not listed Questionable or Doubtful on a posted report is left off the board and treated as out for his teammates. The board says so. Once a report lists him as playable he comes back.
+- If the report for the week is not posted yet, the board still assumes the current absences continue.
+
+## Injured reserve (v1.14)
+
+Players on injured reserve drop off the weekly injury report, so the report alone never says they are out. The weekly rosters from nflverse do: a player's `status` is `RES` while he is on IR, and the file is set before each week's games, so it is known in advance.
+
+- `python scripts/fetch_rosters.py` downloads them (2009 on). Run it each week along with `fetch_injuries.py`, then restart the API.
+- IR players are added to the "out" list with status `IR`, unless the report already lists them. They feed both models: the props board leaves them off and lifts their teammates, and the game model counts a missing starting quarterback or skill player even before the Friday report is posted.
+- **Game model:** only a player's first 3 weeks on IR count. After that the team's rating has already adapted to losing him, and counting him again overstates the effect. 2020+ win-probability log loss 0.6246 to 0.6242, total miss 10.52 to 10.51.
+- **Props model:** every week on IR counts. Mean absolute miss since 2015: rushing yards 25.80 to 25.79, receiving yards 24.69 to 24.64, receptions unchanged at 1.742.
+- Both gains are small. IR is mostly already reflected in what the models see; the value is in not projecting players who cannot play.
+- The rule from v1.13 (a regular who missed 2+ straight games and is on no posted report as playable is presumed out) stays as a fallback for players the roster doesn't mark.
+
+## Starting quarterback on the props board (v1.16)
+
+The passing prop now goes to the quarterback the schedule names as the starter, not whoever led the team recently. He is projected even with little recent playing time, a recent drop in his snaps is not held against him (he was the backup), and the quarterbacks he replaces are listed as "Not starting" and count as out for their teammates' projections. Running backs, receivers and tight ends have no depth chart in the data, so they are still chosen by recent usage and the injury and roster inputs.
+
+## Sportsbook lines from The Odds API (v1.18)
+
+- `python scripts/fetch_lines.py` saves the slate's spreads, totals and moneylines from about nine US sportsbooks to `data/lines/lines_<date>_<time>.csv`. It needs a free key from the-odds-api.com in `data/odds_api_key.txt` (not committed). A plain run costs about 3 of the 500 free monthly credits, refuses to run again within 6 hours, and `--props` asks before spending credits on player props.
+- The app reads every file in `data/lines/` and uses the **median across books** for each game: the median spread and total, and the median price at that number. A newer file replaces an older one game by game. The game page says which source the lines came from and when they were fetched.
+- Numbers typed into the game page still override the file, one at a time. Order of precedence: typed, then saved sportsbook lines, then the nflverse schedule file.
+
+## Sportsbook prop lines (v1.20)
+
+- `python scripts/fetch_lines.py --props-only` fetches player props (passing, rushing and receiving yards, receptions) for games starting in the next 5 days (`--days 3` for fewer) and saves them to `data/lines/props_<date>_<time>.csv`. Finding the games is free; each game costs 1 credit per market, so about 4 per game. It tells you the total and asks before spending.
+- The props board shows the median line across books next to the model's fair line, with both prices at that line, and calculates the edge. Names are matched without suffixes or punctuation ("Kenneth Walker III" matches "Kenneth Walker"). Typed numbers still override.
+- A props file never replaces a game's spread, total or moneyline, and a newer props file replaces an older one game by game.
+
+## Bigger roles absorb more, and the model is pulled toward the book (v1.21)
+
+- **Role split.** Teammates-out adjustments are now multiplied by his usual role (his usual snap share against a typical starter's), so an every-down player gets more of what a missing teammate leaves than a bit player does. Kept only where it helped on the 2015+ backtest: receiving yards 24.636 to 24.616, receptions 1.746 to 1.743. It made passing and rushing slightly worse (63.406 to 63.417, 25.894 to 25.900), so those stay off. The gain is small.
+- **Blend with the sportsbook.** When a line is known (saved from the API or typed), the projection is pulled toward it: 35% model by default, 20% where a role or injury adjustment moved the projection by a quarter or more, and 10% where the model's median is 35% or more away from the line, with a "Check news" flag, because a gap that large usually means news the model doesn't have. A posted line is treated as the middle of the distribution. The page shows the blended chance and the model-alone chance side by side.
+- **These weights are judgment calls, not measured.** There is no history of prop lines to learn them from. Save each week's prop file and they can be tested later.
+
+## Every listed player gets a projection, and the best line is shown (v1.22)
+
+- Any player a sportsbook posts a prop for is projected, even if he is outside the top few on his team or his recent numbers are below the usual cutoff (Darnell Mooney is the example). On the week 13 file, 281 matched entries had a line and only 4 could not be projected: CJ Daniels (fewer than 3 games of history) and Max Klare (not in the stats data). Anyone the model cannot project is listed under the board with the reason, so nothing is silently missing.
+- Each prop shows the best over (the lowest line, then the best price) and the best under (the highest line, then the best price), with the sportsbook. Hovering shows every book's line and prices.
+
+## Anytime touchdowns (v1.23)
+
+Every upcoming game's page now has an anytime-touchdown table (a rushing or receiving touchdown; passing touchdowns do not count, as at the books). Each player gets a chance, fair American odds, his touchdowns in his last five games, and, when `fetch_lines.py --props` has been run, the best book price and the edge against it.
+
+- **Model: plain player history.** Walk-forward backtest, 2015 on, 53,324 player-games, base rate 22.0% (Brier / log loss): constant rate 0.1715 / 0.5266; player history only 0.1620 / 0.5020; full model with opponent, role and injury terms 0.1629 / 0.5071; the full model rescaled to the observed rate 0.1624 / 0.5040. The extra terms did not help, so the board uses the history rate (`1 - exp(-expected touchdowns)`). It beats a constant by a modest margin; touchdowns are noisy.
+- **Edge is not free money.** A book's price includes its margin, so the edge shown is the model's chance minus the chance the *best* price implies. The model has not been tested against closing touchdown prices (there is no price history), so treat a large edge as a prompt to check the player's status, not as a bet signal.
+- **Prices:** `player_anytime_td` is now one of five markets in `fetch_lines.py` (5 credits per game instead of 4). It is a one-sided "Yes" price with no line, read separately from the over/under props.
+- Players the book prices but the model cannot project (rookies, fewer than the minimum games) are listed under the table with the reason.

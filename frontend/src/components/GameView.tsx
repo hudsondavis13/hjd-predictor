@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { compareGame, fetchGame, fetchPropsProjection, type BookNumbers, type Edge, type BoardEntry, type GameBoard, type GameDetail, type TotalLines, type PropsMarketKey } from "../api";
+import { compareGame, fetchGame, fetchPropsProjection, type BookNumbers, type Edge, type BoardEntry, type GameBoard, type GameDetail, type TouchdownBoard, type TotalLines, type PropsMarketKey } from "../api";
 import {
   awaySpread,
   chipsFor,
@@ -157,15 +157,22 @@ export function InjuryList({ board, away, home }: { board: GameBoard; away: stri
 /** Boxes for the sportsbook's line and both prices on one prop, and what the model makes of them. */
 function BookLine({ entry, weather, gameId }: { entry: BoardEntry; weather: boolean; gameId: string }) {
   const [saved, setSaved] = useStored(`book:${gameId}:${entry.player}:${entry.market}`, { line: "", over: "", under: "" });
-  const parsed = parseLine(saved.line);
+  const imported = entry.book ?? null;
+  // What is typed wins; otherwise the saved sportsbook numbers, one box at a time.
+  const eff = {
+    line: saved.line.trim() !== "" ? saved.line : imported ? String(imported.line) : "",
+    over: saved.over.trim() !== "" ? saved.over : imported?.over_odds != null ? String(imported.over_odds) : "",
+    under: saved.under.trim() !== "" ? saved.under : imported?.under_odds != null ? String(imported.under_odds) : "",
+  };
+  const parsed = parseLine(eff.line);
   const line = useDebounced(parsed, 350);
   const result = useAsync(
     () => (line === null ? Promise.resolve(null) : fetchPropsProjection(entry.player, entry.market, "", line, weather)),
     [entry.player, entry.market, line, weather],
   );
   const r = result.data;
-  const over = parseOdds(saved.over);
-  const under = parseOdds(saved.under);
+  const over = parseOdds(eff.over);
+  const under = parseOdds(eff.under);
   const ready = line !== null && r && r.line === line && r.p_over !== undefined && r.p_under !== undefined;
   const pick = ready ? propPick(r.p_over!, over, under) : null;
   const label = `${entry.player}, ${MARKET_META[entry.market].label}`;
@@ -183,10 +190,21 @@ function BookLine({ entry, weather, gameId }: { entry: BoardEntry; weather: bool
   return (
     <div className="bk-book">
       <div className="bk-book-inputs">
-        {field("line", fmtStat(entry.fair_line), "Sportsbook line", "bk-in-line")}
-        {field("over", "O −110", "Over odds", "bk-in-odds")}
-        {field("under", "U −110", "Under odds", "bk-in-odds")}
+        {field("line", imported ? String(imported.line) : fmtStat(entry.fair_line), "Sportsbook line", "bk-in-line")}
+        {field("over", imported?.over_odds != null ? fmtOdds(imported.over_odds) : "O −110", "Over odds", "bk-in-odds")}
+        {field("under", imported?.under_odds != null ? fmtOdds(imported.under_odds) : "U −110", "Under odds", "bk-in-odds")}
       </div>
+      {imported && saved.line.trim() === "" && <small>Median of {imported.books} sportsbooks. Type a number to replace it.</small>}
+      {imported && (imported.best_over || imported.best_under) && (
+        <small className="bk-book-out" title={(imported.all ?? []).map((a) => `${a.book}: ${a.line} (O ${fmtOdds(a.over)}${a.under !== null ? `, U ${fmtOdds(a.under)}` : ""})`).join("\n")}>
+          {imported.best_over && (
+            <>Best over: <b>{imported.best_over.book}</b> {imported.best_over.line} ({fmtOdds(imported.best_over.odds)}). </>
+          )}
+          {imported.best_under && (
+            <>Best under: <b>{imported.best_under.book}</b> {imported.best_under.line} ({fmtOdds(imported.best_under.odds)}).</>
+          )}
+        </small>
+      )}
       {saved.line.trim() !== "" && parsed === null && <small>Enter the line as a number</small>}
       {(saved.over.trim() !== "" && over === null) || (saved.under.trim() !== "" && under === null) ? (
         <small>Odds look like −110 or +120</small>
@@ -194,8 +212,12 @@ function BookLine({ entry, weather, gameId }: { entry: BoardEntry; weather: bool
       {ready && (
         <small className="bk-book-out">
           Over {fmtPct(r.p_over!, 0)}, under {fmtPct(r.p_under!, 0)}
+          {r.p_over_model !== undefined && r.blend && (
+            <> (model alone {fmtPct(r.p_over_model, 0)} over; pulled {fmtPct(1 - r.blend.model_weight, 0)} toward the book)</>
+          )}
         </small>
       )}
+      {ready && r.blend?.check_news && <small className="bk-book-out neg">Check news: the model and the book are far apart</small>}
       {pick && (
         <small className="bk-book-out">
           <b>
@@ -275,9 +297,24 @@ export function PropsBoard({ game, weather }: { game: GameDetail; weather: boole
         ))
       )}
 
+      {board.touchdowns && <TouchdownTable game={game} td={board.touchdowns} />}
+
       {board.unavailable.length > 0 && (
         <p className="bk-foot">
-          Ruled out this week and left off the board: {board.unavailable.map((u) => `${u.player} (${u.team}, ${u.position})`).join(", ")}.
+          Left off the board as out: {board.unavailable.map((u) => `${u.player} (${u.team}, ${u.position}${u.status === "Presumed out" ? ", presumed out: missed recent games, likely injured reserve" : u.status === "Not starting" ? ", not starting this week" : ""})`).join("; ")}. Teammates' projections assume they stay out.
+        </p>
+      )}
+      {board.no_projection && board.no_projection.length > 0 && (
+        <p className="bk-foot">
+          Sportsbooks list these players but the model cannot project them:{" "}
+          {board.no_projection.map((n) => `${n.player} (${MARKET_META[n.market].label}, line ${n.line}: ${n.reason})`).join("; ")}.
+        </p>
+      )}
+      {board.returning && board.returning.length > 0 && (
+        <p className="bk-foot">
+          Back from missed games with no injury designation (the model assumes they play):{" "}
+          {board.returning.map((r) => `${r.player} (${r.team}, ${r.position}, missed ${r.missed})`).join("; ")}. If one is ruled out, check the
+          report and re-run the fetch scripts.
         </p>
       )}
       <p className="bk-foot">
@@ -286,6 +323,69 @@ export function PropsBoard({ game, weather }: { game: GameDetail; weather: boole
         in the last column to see the model’s chance of each side.
       </p>
     </>
+  );
+}
+
+function TouchdownTable({ game, td }: { game: GameDetail; td: TouchdownBoard }) {
+  const teams = [game.away, game.home].map((team) => ({ team, rows: td.players.filter((p) => p.team === team) }));
+  return (
+    <section className="bk-td" aria-label="Anytime touchdown">
+      <h2>Anytime touchdown</h2>
+      <p className="bk-foot">
+        Chance of a rushing or receiving touchdown, from each player’s recent touchdowns per game. Matchup and injury
+        adjustments are left out because they made this prediction slightly worse in testing.
+        {td.has_prices ? " Edge is the model’s chance minus the chance the best book price implies (its margin included)." : " Run fetch_lines.py --props to see sportsbook prices here."}
+      </p>
+      {teams.map(({ team, rows }) =>
+        rows.length === 0 ? null : (
+          <div key={team} className="bk-team-block">
+            <h3>{teamName(team)}</h3>
+            <div className="bk-table" role="table" aria-label={`${teamName(team)} anytime touchdown`}>
+              <div className="bk-td-row bk-td-row--head" role="row">
+                <span role="columnheader">Player</span>
+                <span role="columnheader">Chance</span>
+                <span role="columnheader">Fair odds</span>
+                <span role="columnheader">Last 5 games</span>
+                <span role="columnheader">Best book price</span>
+                <span role="columnheader">Edge</span>
+              </div>
+              {rows.map((p) => {
+                const status = statusLabel(p.status);
+                return (
+                  <div key={p.player} className="bk-td-row" role="row">
+                    <span role="cell" className="bk-player">
+                      <b>
+                        {p.player}
+                        {status && (
+                          <abbr className="bk-status" title={`Listed ${status.long.toLowerCase()}`}>
+                            {status.short}
+                          </abbr>
+                        )}
+                      </b>
+                      <small>{p.position}</small>
+                    </span>
+                    <span role="cell" className="bk-fair">{fmtPct(p.probability, 0)}</span>
+                    <span role="cell" className="bk-odds">{fmtOdds(p.fair_odds)}</span>
+                    <span role="cell" className="bk-td-recent" title="Touchdowns in each of his last 5 games, oldest first">{p.recent.join(" ")}</span>
+                    <span role="cell" className="bk-odds" title={p.book ? p.book.all.map((a) => `${a.book}: ${fmtOdds(a.odds)}`).join("\n") : undefined}>
+                      {p.book ? <>{fmtOdds(p.book.best.odds)} <small>{p.book.best.book}</small></> : "—"}
+                    </span>
+                    <span role="cell" className={p.book ? (p.book.edge > 0 ? "bk-td-edge bk-td-edge--pos" : "bk-td-edge") : "bk-td-edge"}>
+                      {p.book ? fmtSignedPct(p.book.edge, 1) : "—"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ),
+      )}
+      {td.no_projection.length > 0 && (
+        <p className="bk-foot">
+          Sportsbooks price these players but the model cannot project them: {td.no_projection.map((n) => `${n.player} (${n.reason})`).join("; ")}.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -308,6 +408,12 @@ function BookEntry({ g, text, onChange }: { g: GameDetail; text: BookText; onCha
   const odds = (n: number | null) => (n === null ? "" : fmtOdds(n));
   return (
     <div className="bk-entry">
+      {m.source && (
+        <p className="bk-foot">
+          Lines shown: {m.source === "nflverse" ? "the nflverse schedule file (run scripts/fetch_lines.py for sportsbook numbers)" : m.source}.
+          Anything you type below replaces them.
+        </p>
+      )}
       <fieldset>
         <legend>Spread</legend>
         {box("spread", `${g.home} spread`, m.home_spread === null ? "" : fmtSpread(m.home_spread))}
@@ -376,6 +482,54 @@ function EdgesSection({ g, weather }: { g: GameDetail; weather: boolean }) {
   );
 }
 
+function pts(n: number): string {
+  return n === 0 ? "0.0" : `${n > 0 ? "+" : MINUS}${Math.abs(n).toFixed(1)}`;
+}
+
+/** Who the model assumes is playing, and what that is worth to each offense. */
+function LineupNotes({ g }: { g: GameDetail }) {
+  const lu = g.lineup;
+  if (!lu) return null;
+  return (
+    <section aria-labelledby="lineup-title" className="bk-block">
+      <h2 id="lineup-title">Lineup the model assumes</h2>
+      <div className="bk-injuries">
+        {([g.away, g.home] as const).map((team) => {
+          const side = team === g.away ? lu.away : lu.home;
+          return (
+            <div key={team}>
+              <h3>{teamName(team)}</h3>
+              <p className="bk-lineup-qb">
+                <b>{side.qb ?? "Quarterback unknown"}</b> <small>QB</small>
+                <span className={side.qb_points >= 0 ? "pos" : "neg"}> {pts(side.qb_points)} pts</span>
+              </p>
+              {side.replaced && (
+                <p className="bk-lineup-note">
+                  Starting in place of {side.listed_qb ?? "the listed starter"}, who is ruled out or doubtful.
+                </p>
+              )}
+              {side.skill_out.length > 0 && (
+                <p className="bk-lineup-note">
+                  Without{" "}
+                  {side.skill_out.map((p) => `${p.player} (${p.position}, ${Math.round(p.yards)} yds a game)`).join(", ")}:{" "}
+                  <span className="neg">{pts(side.skill_points)} pts</span>
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <p className="bk-foot">
+        Points are for that team’s offense compared with an average quarterback and a full set of receivers and backs,
+        and both the win chance and the total use them.{" "}
+        {lu.report_posted
+          ? "Linemen, defenders and kickers aren’t counted: the data gives no reliable value for them."
+          : "No injury report is loaded for this week yet, so the model assumes the listed starters and no skill players out."}
+      </p>
+    </section>
+  );
+}
+
 export function GameView({ id }: { id: string }) {
   const [useWeather, setUseWeather] = useState(true);
   const game = useAsync(() => fetchGame(id, useWeather), [id, useWeather]);
@@ -426,6 +580,8 @@ export function GameView({ id }: { id: string }) {
       <LinesBoard g={g} />
 
       {!g.played && <EdgesSection g={g} weather={useWeather} />}
+
+      <LineupNotes g={g} />
 
       {g.board && (
         <section aria-labelledby="inj-title" className="bk-block">

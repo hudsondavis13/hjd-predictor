@@ -1775,3 +1775,52 @@ code {
 .bk-entry-field input { width: 100%; box-sizing: border-box; }
 .bk-entry-help { color: var(--ink-2); font-size: 13px; margin: 8px 0 0; }
 .bk-link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+
+.bk-lineup-qb { margin: 0 0 4px; }
+.bk-lineup-qb small { color: var(--ink-2); }
+.bk-lineup-note { margin: 0 0 4px; color: var(--ink-2); font-size: 13px; }
+
+.bk-td {
+  margin-top: 36px;
+}
+.bk-td h2 {
+  font-size: 20px;
+  font-weight: 600;
+}
+.bk-td-row {
+  display: grid;
+  grid-template-columns: minmax(170px, 1.5fr) 70px 80px 110px 140px 80px;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--hair);
+}
+.bk-td-row--head {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.bk-td-recent {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  color: var(--ink-2);
+}
+.bk-td-edge {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.bk-td-edge--pos {
+  color: var(--ink);
+  font-weight: 600;
+}
+@media (max-width: 880px) {
+  .bk-td-row {
+    grid-template-columns: minmax(0, 1fr) 56px 70px 80px;
+    gap: 8px;
+  }
+  .bk-td-row > :nth-child(3),
+  .bk-td-row > :nth-child(4) {
+    display: none;
+  }
+}

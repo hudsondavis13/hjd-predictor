@@ -34,9 +34,16 @@ def download(url: str, dest: Path) -> bool:
 
 
 def main() -> None:
+    """Past seasons never change, so only the current season is downloaded once the rest are on disk.
+    Pass --all to download every season again."""
+    redo = "--all" in sys.argv
     injuries.INJURY_DIR.mkdir(parents=True, exist_ok=True)
-    for season in range(FIRST_SEASON, date.today().year + 1):
-        if not download(f"{BASE}/injuries_{season}.csv", injuries.INJURY_DIR / f"injuries_{season}.csv"):
+    this_year = date.today().year
+    for season in range(FIRST_SEASON, this_year + 1):
+        dest = injuries.INJURY_DIR / f"injuries_{season}.csv"
+        if dest.exists() and season < this_year and not redo:
+            continue
+        if not download(f"{BASE}/injuries_{season}.csv", dest):
             print(f"No injury reports for {season} yet")
 
 
